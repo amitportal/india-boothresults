@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .utils import atomic_json, now, sha256
 
-PARSER_VERSION = "0.6.0"
+PARSER_VERSION = "0.7.0"
 LEGACY_REVIEW_VERSION = "1.3.0"
 
 
@@ -50,8 +50,10 @@ def clean(value):
 
 
 def integer(value):
-    text = clean(value)
-    # Accept source digit scripts, but never guess OCR substitutions or blank=zero.
+    from .layout_classification import normalize_digits
+
+    text = clean(normalize_digits(value))
+    # Accept all Indian Unicode digit scripts, but never guess OCR substitutions or blank=zero.
     if not re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{2,3})+)", text):
         raise ValueError(f"Not a nonnegative integer: {value!r}")
     return int(text.replace(",", ""))
@@ -145,6 +147,8 @@ def schema(table, allow_missing=False, allow_legacy=False):
         in (
             "english_table_without_nota",
             "english_encore_without_tendered",
+            "english_encore_without_rejected",
+            "english_encore_without_total",
             "english_encore_redundant_nota",
         )
         or layout_name.startswith("gujarati_")
@@ -607,14 +611,30 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                     )
             else:
                 if ac:
-                    identity_seen = True
-                    if int(ac[1]) != receipt["ac_no"]:
-                        issue(
-                            "ac_identity_mismatch",
-                            page=number,
-                            found=int(ac[1]),
-                            expected=receipt["ac_no"],
+                    found_ac_int = int(ac[1])
+                    if (
+                        identity_seen
+                        and number > 1
+                        and found_ac_int != receipt["ac_no"]
+                        and str(found_ac_int) in str(receipt["ac_no"])
+                    ):
+                        notes.append(
+                            {
+                                "check": "later_page_ocr_dropped_ac_digit_ignored",
+                                "page": number,
+                                "found": found_ac_int,
+                                "target_ac": receipt["ac_no"],
+                            }
                         )
+                    else:
+                        identity_seen = True
+                        if found_ac_int != receipt["ac_no"]:
+                            issue(
+                                "ac_identity_mismatch",
+                                page=number,
+                                found=found_ac_int,
+                                expected=receipt["ac_no"],
+                            )
         else:
             if ac:
                 identity_seen = True
@@ -1389,8 +1409,26 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                     summaries.append(record)
                 else:
                     if start == 3:
-                        booth = clean(cells[1])
-                        st_name = clean(cells[2]) or None
+                        raw_c1 = clean(cells[1])
+                        raw_c2 = clean(cells[2])
+                        if (
+                            legacy_review
+                            and re.fullmatch(r"\d+(?:\s*/\s*\d+|\s*[-/]?\s*[A-Za-z]{1,2})?", raw_c2)
+                            and re.search(r"[A-Za-z\u0900-\u0d7f]{2,}", raw_c1)
+                        ):
+                            booth = raw_c2
+                            st_name = raw_c1 or None
+                        elif legacy_review and (
+                            m_c1 := re.match(
+                                r"^(\d+[A-Za-z]?)\s*[-–‐—]\s*[A-Za-z\u0900-\u0d7f]{2,}",
+                                raw_c1,
+                            )
+                        ):
+                            booth = m_c1.group(1)
+                            st_name = raw_c1
+                        else:
+                            booth = raw_c1
+                            st_name = raw_c2 or None
                     elif start == 2 and layout["station_name_column"]:
                         booth = serial
                         st_name = clean(cells[1]) or None
@@ -1398,7 +1436,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                         raw_b = clean(cells[1])
                         combined_m = (
                             re.match(
-                                r"^(\d+[A-Za-z]?)\s*[-–‐—]\s*[A-Za-z\u0a80-\u0aff]{3,}",
+                                r"^(\d+[A-Za-z]?)\s*[-–‐—]\s*[A-Za-z\u0900-\u0d7f]{2,}",
                                 raw_b,
                             )
                             if legacy_review
@@ -1410,7 +1448,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                         elif (
                             legacy_review
                             and re.fullmatch(r"\d+", serial)
-                            and re.match(r"^[A-Za-z\u0a80-\u0aff]", raw_b)
+                            and re.match(r"^[A-Za-z\u0900-\u0d7f]", raw_b)
                         ):
                             booth = serial
                             st_name = raw_b

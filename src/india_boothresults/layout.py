@@ -101,6 +101,101 @@ def _nonneg_int(value):
     return int(text.replace(",", ""))
 
 
+def _dedup_double_struck_rows(rows):
+    """Undo PDF shadow-bold character doubling (e.g. '2255--TTAARRAABBHH--33' -> '25-TARABH-3').
+
+    Ironclad invariants (zero false positives on repdigits like Booth 99 / 11 / 22):
+    1. Row does NOT already satisfy horizontal `sum(seg) == vv` before deduplication.
+    2. >=5 non-empty cells exist, AND 100% of non-empty cells have exact pair doubling.
+    3. >=2 cells have len >= 4 (e.g. '2255', '2255--TTAARRAABBHH--33', '330000').
+    4. Deduplicated numeric cells satisfy horizontal `sum(seg) == vv`.
+    """
+    def _has_valid_sum(row_cells):
+        ints = [_nonneg_int(c) for c in row_cells]
+        for vi in range(len(ints) - 1, max(2, len(ints) - 6), -1):
+            vv = ints[vi]
+            if vv is None or vv <= 0:
+                continue
+            for st in (1, 2, 3):
+                seg = ints[st:vi]
+                if len(seg) >= 2 and all(x is not None for x in seg) and sum(seg) == vv:
+                    return True
+        return False
+
+    changed = False
+    out = []
+    for r in rows:
+        non_empty = [" ".join(str(cell or "").split()) for cell in r if str(cell or "").strip()]
+        if (
+            len(non_empty) >= 5
+            and all(len(s) >= 2 and len(s) % 2 == 0 and s[0::2] == s[1::2] for s in non_empty)
+            and sum(1 for s in non_empty if len(s) >= 4) >= 2
+        ):
+            cand_r = [
+                s[0::2]
+                if (
+                    (s := " ".join(str(cell or "").split()))
+                    and len(s) >= 2
+                    and len(s) % 2 == 0
+                    and s[0::2] == s[1::2]
+                )
+                else cell
+                for cell in r
+            ]
+            if _has_valid_sum(cand_r):
+                out.append(cand_r)
+                changed = True
+                continue
+        out.append(r)
+    return out, changed
+
+
+def _strip_interleaved_pct_and_turnout_cols(rows):
+    """Losslessly drop interleaved '%' share columns & leading 'Total Voting' turnout column."""
+    if len(rows) < 4 or not rows[0]:
+        return rows, False
+    width = len(rows[0])
+    if width < 7 or not all(len(r) == width for r in rows):
+        return rows, False
+    body = rows[2:25]
+    drop_cols: set[int] = set()
+    for ci in range(2, width - 3):
+        h0 = str(rows[0][ci] or "").strip()
+        h1 = str(rows[1][ci] or "").strip()
+        dec_cnt = sum(
+            1
+            for r in body
+            if re.fullmatch(r"\d+\.\d{1,3}%?", str(r[ci] or "").strip())
+        )
+        if h1 == "%" or h0 == "%" or (len(body) >= 3 and dec_cnt >= max(3, int(len(body) * 0.6))):
+            drop_cols.add(ci)
+    if (
+        len(rows[0]) > 3
+        and compact(rows[0][2]) in ("totalvoting", "totalvotespolled", "electors", "totalelectors")
+        and sum(1 for r in body if _nonneg_int(r[2]) is not None) >= max(3, int(len(body) * 0.6))
+    ):
+        drop_cols.add(2)
+    # 3. Leading 'Round No.' / 'Table No.' columns at index 2/3 before candidate block (4-col lead sheets)
+    if len(rows[0]) >= 8:
+        for ci in (2, 3):
+            c_txt = compact(rows[0][ci])
+            if c_txt in ("roundno", "tableno", "countingtableno") or (
+                c_txt == "round"
+                and any(
+                    "candidate" in compact(rows[0][j]) or "validvotescast" in compact(rows[0][j])
+                    for j in (3, 4)
+                    if j < len(rows[0])
+                )
+            ):
+                drop_cols.add(ci)
+    if not drop_cols:
+        return rows, False
+    keep = [ci for ci in range(width) if ci not in drop_cols]
+    if len(keep) < 6:
+        return rows, False
+    return [[r[ci] for ci in keep] for r in rows], True
+
+
 def _realign_shifted_header(rows):
     """Losslessly realign shifted metric/candidate headers when booth rows prove exact sums.
 
@@ -121,9 +216,9 @@ def _realign_shifted_header(rows):
     if len(rows) < 4:
         return None
     width = len(rows[0])
-    if width < 7 or not all(len(r) == width for r in rows):
+    if width < 6 or not all(len(r) == width for r in rows):
         return None
-    if classify(rows[:2])["layout"] != "unclassified":
+    if classify(rows[:4])["layout"] != "unclassified":
         return None
 
     one_row_hdr = _looks_like_data_row(rows[1]) and not _is_column_number_guide_row(rows[1])
@@ -137,14 +232,13 @@ def _realign_shifted_header(rows):
     if len(drows) < 3:
         return None
 
-    # Trim trailing columns that are 100% empty across all non-guide body rows
-    # while still extracting candidate names from the full hdr_slice (0..width-1).
     eff_width = width
     non_guide_body = [r for r in raw_body if not _is_column_number_guide_row(r)]
     while (
-        eff_width > 7
+        eff_width > 5
         and non_guide_body
-        and all(not str(r[eff_width - 1] or "").strip() for r in non_guide_body)
+        and sum(1 for r in non_guide_body if str(r[eff_width - 1] or "").strip())
+        <= max(0, int(len(non_guide_body) * 0.05))
     ):
         eff_width -= 1
 
@@ -261,41 +355,58 @@ def _realign_shifted_header(rows):
                 if sum(cands) == vv or sum(cands) + nv == vv:
                     passed += 1
             return passed if passed >= max(3, int(len(drows) * 0.45)) else 0
+        if kind == "form20a_valid_opt_rej_3" and has_nota_hint:
+            nota_c, valid_c, rej_c = eff_width - 3, eff_width - 2, eff_width - 1
+            if nota_c <= start + 1:
+                return 0
+            for r in drows:
+                cands = [_nonneg_int(r[c]) for c in range(start, nota_c)]
+                nv = _nonneg_int(r[nota_c])
+                vv = _nonneg_int(r[valid_c])
+                rej_raw = str(r[rej_c] or "").strip()
+                rej_ok = (not rej_raw) or (_nonneg_int(rej_raw) is not None and _nonneg_int(rej_raw) <= 50)
+                if any(v is None for v in cands) or nv is None or vv is None or vv < 15 or not rej_ok:
+                    continue
+                if sum(cands) == vv or sum(cands) + nv == vv:
+                    passed += 1
+            return passed if passed >= max(3, int(len(drows) * 0.45)) else 0
+        if kind == "encore_4_no_total" and has_nota_hint:
+            valid_c, rej_c, nota_c, ten_c = eff_width - 4, eff_width - 3, eff_width - 2, eff_width - 1
+            if valid_c <= start + 1:
+                return 0
+            for r in drows:
+                cands = [_nonneg_int(r[c]) for c in range(start, valid_c)]
+                vv = _nonneg_int(r[valid_c])
+                rv = _nonneg_int(r[rej_c])
+                nv = _nonneg_int(r[nota_c])
+                ten_raw = str(r[ten_c] or "").strip()
+                ten_ok = (not ten_raw) or (_nonneg_int(ten_raw) is not None and _nonneg_int(ten_raw) <= 50)
+                if any(v is None for v in cands) or vv is None or rv is None or nv is None or not ten_ok:
+                    continue
+                if sum(cands) == vv and vv >= 15 and rv <= 50 and nv <= 200:
+                    passed += 1
+            return passed if passed >= max(3, int(len(drows) * 0.5)) else 0
+        if kind == "encore_swapped_nota_rej_5" and has_nota_hint:
+            valid_c, nota_c, rej_c, tot_c, ten_c = (
+                eff_width - 5,
+                eff_width - 4,
+                eff_width - 3,
+                eff_width - 2,
+                eff_width - 1,
+            )
+            if valid_c <= start + 1:
+                return 0
+            for r in drows:
+                cands = [_nonneg_int(r[c]) for c in range(start, valid_c)]
+                vals = [_nonneg_int(r[c]) for c in (valid_c, nota_c, rej_c, tot_c)]
+                ten_raw = str(r[ten_c] or "").strip()
+                ten_ok = (not ten_raw) or (_nonneg_int(ten_raw) is not None)
+                if any(v is None for v in cands) or any(v is None for v in vals) or not ten_ok:
+                    continue
+                if sum(cands) == vals[0] and vals[0] + vals[1] + vals[2] == vals[3] and vals[1] >= vals[2]:
+                    passed += 1
+            return passed
         return 0
-
-    scored = []
-    for start in (1, 2, 3):
-        for kind in (
-            "encore_5",
-            "encore_4_no_ten",
-            "form20a_5_with_ten",
-            "form20a_4_no_ten",
-            "pre_nota_4",
-            "valid_only_1",
-            "form20a_valid_only_2",
-        ):
-            cnt = _pass_count(start, kind)
-            if cnt >= min_pass:
-                scored.append((cnt, start, kind))
-
-    if not scored:
-        return None
-    scored.sort(key=lambda x: x[0], reverse=True)
-    best_cnt, start, kind = scored[0]
-    if len(scored) > 1 and scored[1][0] >= max(2, best_cnt // 2):
-        return None
-    tail_len = (
-        5
-        if kind in ("encore_5", "form20a_5_with_ten")
-        else 1
-        if kind == "valid_only_1"
-        else 2
-        if kind == "form20a_valid_only_2"
-        else 4
-    )
-    n_cand = (eff_width - tail_len) - start
-    if n_cand < 2:
-        return None
 
     def _is_metric_or_meta(val):
         s = " ".join(str(val or "").split())
@@ -303,9 +414,9 @@ def _realign_shifted_header(rows):
             return True
         if re.fullmatch(r"\d{1,3}", s):
             return True
-        if s.lower() in {"name", "sr", "sr.", "no", "no."}:
+        if s.lower() in {"name", "sr", "sr.", "no", "no.", "%"}:
             return True
-        if re.search(r"valid\s+votes?\s+cast\s+in\s+favour", s, re.IGNORECASE):
+        if re.search(r"valid\s+votes?\s+cast\s+in\s+favou?r", s, re.IGNORECASE):
             return True
         return bool(
             _is_station_lead(s)
@@ -317,13 +428,68 @@ def _realign_shifted_header(rows):
             or _normalize_header_cell(s)
         )
 
-    # Extract printed candidate names in left-to-right order (prefer row 1, then row 0).
-    cand_r1 = (
+    cand_r1_all = (
         [" ".join(str(c or "").split()) for c in hdr_slice[1] if not _is_metric_or_meta(c)]
         if len(hdr_slice) > 1
         else []
     )
-    cand_r0 = [" ".join(str(c or "").split()) for c in hdr_slice[0] if not _is_metric_or_meta(c)]
+    cand_r0_all = [" ".join(str(c or "").split()) for c in hdr_slice[0] if not _is_metric_or_meta(c)]
+    observed_cand_count = len(cand_r1_all) if len(cand_r1_all) >= 2 else len(cand_r0_all)
+
+    tail_lens = {
+        "encore_5": 5,
+        "encore_4_no_ten": 4,
+        "encore_4_no_total": 4,
+        "encore_swapped_nota_rej_5": 5,
+        "form20a_5_with_ten": 5,
+        "form20a_4_no_ten": 4,
+        "form20a_valid_opt_rej_3": 3,
+        "form20a_valid_only_2": 2,
+        "pre_nota_4": 4,
+        "valid_only_1": 1,
+    }
+    scored = []
+    for start in (1, 2, 3):
+        for kind in (
+            "encore_5",
+            "encore_4_no_ten",
+            "encore_swapped_nota_rej_5",
+            "encore_4_no_total",
+            "form20a_5_with_ten",
+            "form20a_4_no_ten",
+            "form20a_valid_opt_rej_3",
+            "form20a_valid_only_2",
+            "pre_nota_4",
+            "valid_only_1",
+        ):
+            cnt = _pass_count(start, kind)
+            if cnt >= min_pass:
+                n_c = (eff_width - tail_lens[kind]) - start
+                cand_match = 1 if (observed_cand_count >= 2 and n_c == observed_cand_count) else 0
+                scored.append((cand_match, cnt, start, kind))
+
+    if not scored:
+        return None
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    best_cm, best_cnt, start, kind = scored[0]
+    if (
+        len(scored) > 1
+        and scored[1][0] == best_cm
+        and scored[1][1] >= max(2, best_cnt // 2)
+        and not (
+            best_cm == 1
+            and scored[1][2] == start
+            and tail_lens[scored[1][3]] != tail_lens[kind]
+        )
+    ):
+        return None
+    tail_len = tail_lens[kind]
+    n_cand = (eff_width - tail_len) - start
+    if n_cand < 2:
+        return None
+
+    cand_r1 = cand_r1_all
+    cand_r0 = cand_r0_all
     if len(cand_r1) == n_cand:
         cands = cand_r1
     elif len(cand_r0) == n_cand:
@@ -390,6 +556,27 @@ def _realign_shifted_header(rows):
     elif kind == "form20a_valid_only_2":
         new_r1[eff_width - 2] = "NOTA"
         new_r0[eff_width - 1] = "Total of Valid Votes"
+    elif kind == "form20a_valid_opt_rej_3":
+        new_r1[eff_width - 3] = "NOTA"
+        new_r0[eff_width - 2 : eff_width] = [
+            "Total of Valid Votes",
+            "No. Of Rejected Votes",
+        ]
+    elif kind == "encore_4_no_total":
+        new_r0[eff_width - 4 : eff_width] = [
+            "Total of Valid Votes",
+            "No. Of Rejected Votes",
+            "NOTA",
+            "No. Of Tendered Votes",
+        ]
+    elif kind == "encore_swapped_nota_rej_5":
+        new_r0[eff_width - 5 : eff_width] = [
+            "Total of Valid Votes",
+            "NOTA",
+            "No. Of Rejected Votes",
+            "Total",
+            "No. Of Tendered Votes",
+        ]
     else:
         new_r1[eff_width - 4] = "NOTA"
         new_r0[eff_width - 3 : eff_width] = [
@@ -409,6 +596,37 @@ def canonical_tables(pages):
     for page in pages:
         for index, table in enumerate(page["tables"]):
             rows = table["rows"]
+            if rows:
+                rows, ds_changed = _dedup_double_struck_rows(rows)
+                if ds_changed:
+                    table["rows"] = rows
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": "double_struck_shadow_glyphs_deduplicated",
+                            "page": page["page"],
+                            "table": index,
+                        }
+                    )
+                rows, pct_changed = _strip_interleaved_pct_and_turnout_cols(rows)
+                if pct_changed:
+                    table["rows"] = rows
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": "interleaved_pct_or_turnout_columns_stripped",
+                            "page": page["page"],
+                            "table": index,
+                            "numeric_cells_changed": 0,
+                        }
+                    )
+                # Drop completely blank row immediately below a complete single-row metric header
+                if (
+                    len(rows) >= 3
+                    and any(_normalize_header_cell(c) for c in rows[0])
+                    and all(not str(c or "").strip() for c in rows[1])
+                ):
+                    table["rows"] = rows = [rows[0], *rows[2:]]
+                    if table.get("row_bboxes") and len(table["row_bboxes"]) >= 3:
+                        table["row_bboxes"] = [table["row_bboxes"][0], *table["row_bboxes"][2:]]
             if (
                 len(rows) >= 3
                 and len(rows[0]) > 6
@@ -544,6 +762,25 @@ def canonical_tables(pages):
                         "numeric_cells_changed": 0,
                     }
                 )
+            else:
+                from .layout_classification import classify as _classify_after
+                from .neural_models import infer_header_with_struct_net
+
+                if _classify_after(rows[:4])["layout"] == "unclassified":
+                    neural_rows = infer_header_with_struct_net(rows)
+                    if neural_rows is not None:
+                        extra_hdr = len(neural_rows) - len(rows)
+                        table["rows"] = rows = neural_rows
+                        if extra_hdr > 0 and table.get("row_bboxes"):
+                            table["row_bboxes"] = [table["row_bboxes"][0]] * extra_hdr + table["row_bboxes"]
+                        page.setdefault("extraction_notes", []).append(
+                            {
+                                "check": "neural_struct_net_header_inferred",
+                                "page": page["page"],
+                                "table": index,
+                                "numeric_cells_changed": 0,
+                            }
+                        )
     return pages
 
 

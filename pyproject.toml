@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "india-boothresults"
-version = "0.2.0"
+version = "0.3.0"
 description = "Open-source Indian Election Commission Form 20 booth-level results extractor, algorithmic triangulation engine, VLM training kit & visual /admin inspector"
 readme = "README.md"
 license = { text = "CC-BY-SA-4.0" }
@@ -30,6 +30,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
+    "numpy>=1.26.0",
     "pdfplumber>=0.11.0",
     "pymupdf>=1.24.0",
     "pillow>=10.0.0",
@@ -45,6 +46,7 @@ ocr = [
 ]
 train = [
     "torch>=2.3.0",
+    "safetensors>=0.4.0",
     "transformers>=4.45.0",
     "peft>=0.12.0",
     "accelerate>=0.33.0",

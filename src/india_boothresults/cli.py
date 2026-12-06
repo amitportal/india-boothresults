@@ -59,6 +59,7 @@ def cmd_run(args) -> None:
         local_vlm_url=args.local_vlm_url,
         local_vlm_model=args.local_vlm_model,
         enable_l2=args.enable_l2,
+        max_l2_requests=args.max_l2_requests,
     )
     print(json.dumps(manifest, indent=2))
 
@@ -103,6 +104,12 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("--local-vlm-url", default=None, help="Optional localhost llama-server URL (e.g. http://127.0.0.1:8841/v1)")
     p_run.add_argument("--local-vlm-model", default="india-boothresults")
     p_run.add_argument("--enable-l2", action="store_true", help="Enable optional OpenAI-compatible L2 via FORM20_L2_* env vars")
+    p_run.add_argument(
+        "--max-l2-requests",
+        type=int,
+        default=100,
+        help="Hard per-run L2 request budget ceiling (Zero-Waste L2 default: 100 requests per state)",
+    )
     p_run.set_defaults(func=cmd_run)
 
     p_adm = sub.add_parser("admin", help="Launch the standalone /admin visual PDF & triangulation inspector")

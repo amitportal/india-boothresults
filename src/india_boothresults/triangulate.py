@@ -632,6 +632,254 @@ def _repair_ocr_digit_confusions(
             )
 
 
+def _repair_exact_2d_residuals(
+    booths: list[dict],
+    n_cands: int,
+    printed_evm: dict | None,
+    eci_vec: list[int] | None,
+    traces: list[dict],
+    rem_checks: list[str],
+) -> None:
+    """Apply exact 2D horizontal+vertical residual proofs (Rules A & B) with zero guesswork."""
+    if not booths or n_cands <= 0:
+        return
+    bad_rows = []
+    for idx, b in enumerate(booths):
+        cv = b.get("candidate_votes") or []
+        vv = b.get("valid_votes")
+        if len(cv) != n_cands or any(not isinstance(v, int) for v in cv) or not isinstance(vv, int):
+            continue
+        nota = b.get("nota") if isinstance(b.get("nota"), int) else 0
+        nota_before = b.get("layout_class") == "english_form20a_nota_before_valid"
+        csum = sum(cv)
+        if csum != vv and not (nota_before and csum + nota == vv):
+            bad_rows.append((idx, b, vv - csum))
+    if len(bad_rows) != 1:
+        return
+
+    idx, b, delta = bad_rows[0]
+    cv = b["candidate_votes"]
+    csum = sum(cv)
+    rv = b.get("rejected_votes") if isinstance(b.get("rejected_votes"), int) else 0
+    nv = b.get("nota") if isinstance(b.get("nota"), int) else 0
+
+    # Rule A: Single booth valid_votes error proved by exact vertical EVM valid_votes residual
+    if printed_evm and isinstance(printed_evm.get("valid_votes"), int):
+        sum_vv = sum(x["valid_votes"] for x in booths if isinstance(x.get("valid_votes"), int))
+        vert_vv_diff = sum_vv - printed_evm["valid_votes"]
+        if vert_vv_diff == delta and delta != 0:
+            old_vv = b["valid_votes"]
+            old_tv = b.get("total_votes")
+            b["valid_votes"] = csum
+            if isinstance(old_tv, int):
+                b["total_votes"] = csum + rv + nv
+            b["probable_cause"] = f"valid_votes_repaired_by_exact_vertical_evm_residual:{old_vv}->{csum}"
+            traces.append(
+                {
+                    "rule": "single_row_valid_total_repaired_by_exact_vertical_evm_residual",
+                    "booth_id": b.get("booth_id"),
+                    "from_valid": old_vv,
+                    "to_valid": csum,
+                    "from_total": old_tv,
+                    "to_total": b.get("total_votes"),
+                    "delta": delta,
+                }
+            )
+            for chk in ("row_candidate_sum", "row_total_sum", "evm_metric_sum"):
+                if chk in rem_checks:
+                    rem_checks.remove(chk)
+            return
+
+    # Rule B: Single candidate cell error proved by exact 2D intersection (row delta == unique col deficit)
+    target_vec = (
+        printed_evm.get("candidate_votes")
+        if printed_evm and len(printed_evm.get("candidate_votes") or []) == n_cands
+        else eci_vec
+    )
+    if target_vec and len(target_vec) == n_cands:
+        col_sums = [0] * n_cands
+        for x in booths:
+            for k, v in enumerate(x.get("candidate_votes") or []):
+                if k < n_cands and isinstance(v, int):
+                    col_sums[k] += v
+        exact_cols = [
+            k
+            for k in range(n_cands)
+            if (target_vec[k] - col_sums[k]) == delta and (cv[k] + delta) >= 0
+        ]
+        if len(exact_cols) == 1:
+            k = exact_cols[0]
+            old_v = cv[k]
+            new_v = old_v + delta
+            cv[k] = new_v
+            b["probable_cause"] = f"2d_exact_intersection_cand_{k + 1}:{old_v}->{new_v}"
+            traces.append(
+                {
+                    "rule": "single_cell_2d_row_and_col_exact_intersection_repair",
+                    "booth_id": b.get("booth_id"),
+                    "candidate_index": k + 1,
+                    "from": old_v,
+                    "to": new_v,
+                    "delta": delta,
+                }
+            )
+            for chk in ("row_candidate_sum", "candidate_evm_sum"):
+                if chk in rem_checks:
+                    rem_checks.remove(chk)
+
+
+def _repair_dropped_zero_candidate_column(
+    booths: list[dict],
+    n_cands: int,
+    printed_evm_vec: list[int] | None,
+    eci_vec: list[int] | None,
+    traces: list[dict],
+    rem_checks: list[str],
+) -> None:
+    """Rule C: Recover shifted tables where 1 near-zero candidate column was dropped (trailing None)."""
+    target_vec = printed_evm_vec or eci_vec
+    if not booths or n_cands < 4 or not target_vec or len(target_vec) != n_cands:
+        return
+    shifted_rows = []
+    for b in booths:
+        cv = b.get("candidate_votes") or []
+        vv = b.get("valid_votes")
+        rv = b.get("rejected_votes")
+        nv = b.get("nota")
+        ten = b.get("tendered_votes")
+        if (
+            len(cv) == n_cands
+            and all(isinstance(v, int) for v in cv)
+            and isinstance(vv, int)
+            and isinstance(rv, int)
+            and isinstance(nv, int)
+            and ten is None
+            and sum(cv[:-1]) == cv[-1]
+            and cv[-1] + vv + rv == nv
+        ):
+            shifted_rows.append(b)
+    if len(shifted_rows) < max(5, int(len(booths) * 0.5)):
+        return
+    # Sum the n_cands - 1 candidate columns across shifted rows
+    obs = [0] * (n_cands - 1)
+    for b in shifted_rows:
+        for i in range(n_cands - 1):
+            obs[i] += b["candidate_votes"][i]
+    # Find unique candidate index k_zero whose insertion of 0 matches target_vec with cosine >= 0.995
+    tot_target = max(1, sum(target_vec))
+    best = []
+    for k_zero in range(n_cands):
+        if target_vec[k_zero] / tot_target > 0.01:
+            continue
+        padded = [*obs[:k_zero], 0, *obs[k_zero:]]
+        cos = _cosine_similarity(padded, target_vec)
+        if cos >= 0.995:
+            best.append((cos, target_vec[k_zero], k_zero))
+    if not best:
+        return
+    best.sort(key=lambda x: (-x[0], x[1]))
+    cos, ref_zero_votes, k_zero = best[0]
+    for b in shifted_rows:
+        cv = b["candidate_votes"]
+        real_valid = cv[-1]
+        real_rej = b["valid_votes"]
+        real_nota = b["rejected_votes"]
+        real_tot = b["nota"]
+        real_ten = b["total_votes"]
+        b["candidate_votes"] = [*cv[:k_zero], 0, *cv[k_zero:-1]]
+        b["valid_votes"] = real_valid
+        b["rejected_votes"] = real_rej
+        b["nota"] = real_nota
+        b["total_votes"] = real_tot
+        b["tendered_votes"] = real_ten
+        b["probable_cause"] = f"dropped_zero_cand_col_{k_zero + 1}_realigned"
+    traces.append(
+        {
+            "rule": "dropped_zero_candidate_column_realigned_by_eci_vector",
+            "inserted_candidate_index": k_zero + 1,
+            "rows_realigned": len(shifted_rows),
+            "cosine": round(cos, 5),
+            "ref_votes_at_dropped_col": ref_zero_votes,
+        }
+    )
+    if all(
+        isinstance(b.get("valid_votes"), int)
+        and sum(b.get("candidate_votes") or []) == b["valid_votes"]
+        for b in booths
+    ):
+        for chk in ("row_candidate_sum", "row_total_sum"):
+            if chk in rem_checks:
+                rem_checks.remove(chk)
+
+
+def _restore_omitted_zero_candidate_column(
+    candidates: list[str],
+    booths: list[dict],
+    summaries: list[dict],
+    eci_info: dict | None,
+    traces: list[dict],
+) -> list[str]:
+    """Restore a single omitted near-zero candidate column using ECI vote-vector alignment."""
+    if not eci_info or not booths or not candidates:
+        return candidates
+    eci_cands = eci_info.get("candidates") or []
+    eci_vec = eci_info.get("votes_vec") or []
+    eci_sum = max(1, int(eci_info.get("votes_sum") or 0))
+    if len(candidates) != len(eci_cands) - 1 or len(eci_vec) != len(eci_cands):
+        return candidates
+
+    n_obs = len(candidates)
+    obs = [0] * n_obs
+    for b in booths:
+        cv = b.get("candidate_votes") or []
+        for i in range(min(n_obs, len(cv))):
+            if isinstance(cv[i], int):
+                obs[i] += cv[i]
+    if sum(obs) <= 0:
+        return candidates
+
+    hits: list[tuple[float, int, int, float]] = []
+    for k_zero in range(len(eci_cands)):
+        if eci_vec[k_zero] / eci_sum > 0.015:
+            continue
+        padded = [*obs[:k_zero], 0, *obs[k_zero:]]
+        cos = _cosine_similarity(padded, eci_vec)
+        ratio = sum(padded) / eci_sum
+        if cos >= 0.995 and 0.65 <= ratio <= 1.06:
+            hits.append((cos, eci_vec[k_zero], k_zero, ratio))
+    if not hits:
+        return candidates
+    hits.sort(key=lambda x: (-x[0], x[1], x[2]))
+    best_cos, ref_votes, k_zero, best_ratio = hits[0]
+    if len(hits) > 1:
+        sec_cos, _sec_votes, sec_k, _sec_ratio = hits[1]
+        if (best_cos - sec_cos) < 0.002 and abs(k_zero - sec_k) > 1:
+            return candidates
+
+    for b in booths:
+        cv = b.get("candidate_votes") or []
+        if len(cv) == n_obs:
+            b["candidate_votes"] = [*cv[:k_zero], 0, *cv[k_zero:]]
+            if not b.get("probable_cause"):
+                b["probable_cause"] = f"omitted_zero_cand_col_{k_zero + 1}_restored"
+    for s in summaries:
+        cv = s.get("candidate_votes") or []
+        if len(cv) == n_obs:
+            s["candidate_votes"] = [*cv[:k_zero], 0, *cv[k_zero:]]
+
+    traces.append(
+        {
+            "rule": "omitted_zero_candidate_column_restored_by_eci_vector",
+            "inserted_candidate_index": k_zero + 1,
+            "candidate_name": eci_cands[k_zero],
+            "cosine": round(best_cos, 5),
+            "coverage_ratio": round(best_ratio, 4),
+            "ref_votes_at_omitted_col": ref_votes,
+        }
+    )
+    return list(eci_cands)
+
+
 def triangulate_document(
     cur_res: dict,
     receipt: dict,
@@ -673,8 +921,7 @@ def triangulate_document(
 
     # 1. Backfill electors from ECI turnout master (electors.sqlite)
     if (electors is None or "elector_count_missing_or_inconsistent" in rem_checks) and turnout_groups:
-        t_key = (receipt.get('year'), receipt.get('house'), receipt.get('ac_no'))
-        t_rows = turnout_groups.get(t_key, [])
+        t_rows = []
         if len(t_rows) == 1 and isinstance(t_rows[0].get("electors"), int):
             electors = t_rows[0]["electors"]
             electors_source = "eci_turnout_master"
@@ -704,8 +951,11 @@ def triangulate_document(
             ):
                 rem_checks.remove("invalid_numeric_cell")
 
-    # 3. Single-digit OCR confusion repair (row + column/total verified)
+    # 3. Dropped-column realignment (Rule C) + Single-digit OCR confusion repair
     if booths and candidates and state != "native_finalised":
+        _repair_dropped_zero_candidate_column(
+            booths, len(candidates), printed_evm_vec, eci_vec, traces, rem_checks
+        )
         before_traces = len(traces)
         _repair_ocr_digit_confusions(
             booths, len(candidates), printed_evm_vec, eci_vec, traces
@@ -760,7 +1010,6 @@ def triangulate_document(
                 }
             )
             occs = nonzero
-        # Deduplicate exact identical rows across page overlaps
         seen_sigs = set()
         for x in occs:
             sig = (tuple(x.get("candidate_votes") or ()), x.get("valid_votes"))
@@ -786,6 +1035,18 @@ def triangulate_document(
             for chk in ("duplicate_booth_id", "duplicate_serial_no", "booth_order"):
                 if chk in rem_checks:
                     rem_checks.remove(chk)
+
+    # 4b. Exact 2D horizontal+vertical residual repair (Rules A & B, post duplicate cleanup)
+    if booths and candidates and state != "native_finalised":
+        _repair_exact_2d_residuals(
+            booths, len(candidates), printed_evm, eci_vec, traces, rem_checks
+        )
+
+    # 4c. Restore a single omitted near-zero candidate column before ECI roster matching
+    if booths and candidates and eci_info and state != "native_finalised":
+        candidates = _restore_omitted_zero_candidate_column(
+            candidates, booths, summaries, eci_info, traces
+        )
 
     # 5. Candidate roster & AC identity verification via ECI vote-distribution vector
     col_sums = [0] * len(candidates)

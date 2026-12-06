@@ -6,7 +6,25 @@ import hashlib
 import json
 import re
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
+
+# All-India Unicode Indic decimal digits -> ASCII 0-9 for numeric cell checks
+INDIC_DIGIT_TRANS = str.maketrans(
+    "०१२३४५६७८९"  # Devanagari (Hindi / Marathi / Nepali)
+    "૦૧૨૩૪૫૬૭૮૯"  # Gujarati
+    "০১২৩৪৫৬৭৮৯"  # Bengali / Assamese
+    "੦੧੨੩੪੫੬੭੮੯"  # Gurmukhi (Punjabi)
+    "୦୧୨୩୪୫୬୭୮୯"  # Odia
+    "௦௧௨௩௪௫௬௭௮௯"  # Tamil
+    "౦౧౨౩౪౫౬౭౮౯"  # Telugu
+    "೦೧೨೩೪೫೬೭೮೯"  # Kannada
+    "൦൧൨൩൪൫൬൭൮൯",  # Malayalam
+    "0123456789" * 9,
+)
+
+
+def normalize_digits(value) -> str:
+    return str(value or "").translate(INDIC_DIGIT_TRANS)
 
 
 def _fuzzy_has(slug_val: str, targets: tuple[str, ...], cutoff: float = 0.82) -> bool:
@@ -46,13 +64,21 @@ def _is_nota(value):
         or "ઉપરોક્ત પૈકી" in text
         or "કોઈ નહિ" in text
         or "કોઇ નહિ" in text
+        or "नोटा" in text
+        or "उपरोक्त में से कोई नहीं" in text
+        or "वरीलपैकी कोणीही नाही" in text
+        or "উপরের কেউ নয়" in text
+        or "மேற்கண்ட எவரும் இல்லை" in text
+        or "నోటా" in text
+        or "ನೋಟಾ" in text
+        or "നോട്ട" in text
     )
 
 
 def _is_valid_total(value):
     text = " ".join(str(value or "").split()).lower()
     s = _slug(value)
-    if "castinfavour" in s or "invalid" in s or "અમાન્ય" in text:
+    if "castinfavour" in s or "castinfavor" in s or "invalid" in s or "અમાન્ય" in text or "अविधिमान्य" in text:
         return False
     return bool(
         re.search(r"total.*val+id.*vote", text)
@@ -64,6 +90,13 @@ def _is_valid_total(value):
             cutoff=0.82,
         )
         or ("માન્ય" in text and "મત" in text and "તરફેણ" not in text and "ઉમેદવાર" not in text)
+        or ("विधिमान्य" in text and ("कुल" in text or "योग" in text) and "पक्ष" not in text)
+        or ("वैध" in text and "मत" in text and "कुल" in text)
+        or ("বৈধ" in text and "মোট" in text)
+        or ("செல்லுபடியான" in text and "மொத்த" in text)
+        or ("చెల్లుబాటు" in text and "మొత్తం" in text)
+        or ("ಸಿಂಧು" in text and "ಒಟ್ಟು" in text)
+        or ("സാധുവായ" in text and "ആകെ" in text)
     )
 
 
@@ -77,6 +110,14 @@ def _is_rejected(value):
         or "નામંજૂર" in text
         or "નામંજુર" in text
         or "અમાન્ય" in text
+        or "प्रतिक्षेपित" in text
+        or "अविधिमान्य" in text
+        or "रद्द" in text
+        or "বাতিল" in text
+        or "நிராகரிக்கப்பட்ட" in text
+        or "తిరస్కరించబడిన" in text
+        or "ತಿರಸ್ಕೃತ" in text
+        or "അസാധുവായ" in text
     )
 
 
@@ -84,7 +125,17 @@ def _is_total(value):
     s = _slug(value)
     text = _guj(value)
     return bool(
-        s in ("total", "totalvotes", "totalvotespolled", "latot", "totalvotesinevm")
+        s
+        in (
+            "total",
+            "totalvotes",
+            "totalvotespolled",
+            "latot",
+            "totalvotesinevm",
+            "totalnoofvotesrecordedatpollingstation",
+            "totalvotesrecordedatpollingstation",
+            "totalvotesrecorded",
+        )
         or (
             "કુલ" in text
             and "માન્ય" not in text
@@ -92,6 +143,24 @@ def _is_total(value):
             and "ટેન્ડર" not in text
             and "રદ" not in text
             and "નામંજૂર" not in text
+        )
+        or (
+            any(k in text for k in ("कुल", "योग", "মোট", "மொத்தம்", "మొత్తం", "ಒಟ್ಟು", "ആകെ"))
+            and not any(
+                k in text
+                for k in (
+                    "विधिमान्य",
+                    "वैध",
+                    "निविदत्त",
+                    "प्रतिक्षेपित",
+                    "बৈধ",
+                    "বাতিল",
+                    "செல்லுபடியான",
+                    "చెల్లుబాటు",
+                    "ಸಿಂಧು",
+                    "സാധുവായ",
+                )
+            )
         )
     )
 
@@ -101,6 +170,7 @@ def _is_tendered(value):
     s = _slug(value)
     return bool(
         re.search(r"tender[ae]*d", s)
+        or s == "tender"
         or _fuzzy_has(
             s,
             ("nooftenderedvotes", "tenderedvotes", "totalnooftenderedvotes"),
@@ -109,6 +179,12 @@ def _is_tendered(value):
         or "ટેન્ડર" in text
         or "ટેંડર" in text
         or "સુપ્રત" in text
+        or "निविदत्त" in text
+        or "টেন্ডার" in text
+        or "டெண்டர்" in text
+        or "టెండర్" in text
+        or "ಟೆಂಡರ್" in text
+        or "ടെൻഡർ" in text
     )
 
 
@@ -123,13 +199,14 @@ def _is_station_lead(value):
     s = _slug(value)
     text = _guj(value)
     return bool(
-        s in ("sr", "sno", "sl", "slno", "no", "psno", "psname", "nameofps", "noofps")
+        s in ("sr", "sno", "sl", "slno", "no", "psno", "psname", "nameofps", "noofps", "onrs", "tableno")
         or any(
             k in s
             for k in (
                 "pollingstation",
                 "pollingstata",
                 "pollingstat",
+                "polingstation",
                 "namepollingstation",
                 "partno",
                 "partname",
@@ -140,14 +217,31 @@ def _is_station_lead(value):
                 "stationname",
                 "psno",
                 "psname",
+                "boothnumber",
             )
         )
-        or any(k in text for k in ("મતદાન મથક", "ક્રમ", "અનુ", "બૂથ"))
+        or any(
+            k in text
+            for k in (
+                "મતદાન મથક",
+                "ક્રમ",
+                "અનુ",
+                "બૂથ",
+                "मतदान केंद्र",
+                "मतदान केन्द्र",
+                "क्र.",
+                "ভোটকেন্দ্র",
+                "வாக்குச்சாவடி",
+                "పోలింగ్ కేంద్రం",
+                "ಮತಗಟ್ಟೆ",
+                "പോളിംഗ് സ്റ്റേഷൻ",
+            )
+        )
     )
 
 
 def _is_column_number_guide_row(row):
-    non_empty = [" ".join(str(c or "").split()) for c in row if str(c or "").strip()]
+    non_empty = [" ".join(normalize_digits(c).split()) for c in row if str(c or "").strip()]
     if len(non_empty) < 5:
         return False
     check_cells = non_empty[1:] if _is_station_lead(non_empty[0]) else non_empty
@@ -164,14 +258,14 @@ def _is_column_number_guide_row(row):
 
 
 def _looks_like_data_row(row):
-    non_empty = [" ".join(str(c or "").split()) for c in row if str(c or "").strip()]
+    non_empty = [" ".join(normalize_digits(c).split()) for c in row if str(c or "").strip()]
     if len(non_empty) < 5:
         return False
     digits = sum(1 for v in non_empty if re.fullmatch(r"\d[\d,]*", v))
     return digits >= max(4, len(non_empty) // 2) and bool(
         re.match(
             r"^\d+(?:\s*[-/.]\s*\S+|\s*\([A-Za-z0-9]+\)|[A-Za-z])?$",
-            str(row[0] or "").strip(),
+            normalize_digits(row[0]).strip(),
         )
     )
 
@@ -205,35 +299,50 @@ def classify(rows):
         if single_row
         else [" ".join(str(v or "").split()).lower() for v in headers[1]]
     )
-    eff = [t or s for t, s in zip(top, sub)]
+    eff = [
+        (
+            f"{t} {s}".strip()
+            if (
+                t
+                and s
+                and t != s
+                and len(t) <= 22
+                and not re.search(r"valid\s+votes?\s+cast\s+in\s+favou?r", t)
+            )
+            else (t or s)
+        )
+        for t, s in zip(top, sub)
+    ]
     nota = [i for i, value in enumerate(eff) if _is_nota(value)]
     if len(nota) == 1:
         result.update(nota_status="present", nota_column=nota[0])
     starts = [
         i
         for i, value in enumerate(top)
-        if re.search(r"(?:total\s+)?valid\s+votes?\s+cast\s+in\s+favour", value)
+        if re.search(r"(?:total\s+)?valid\s+votes?\s+cast\s+in\s+favou?r", value)
         or ("ઉમેદવાર" in value and "મત" in value)
         or ("તરફેણ" in value and "મત" in value)
+        or ("पक्ष में" in value and "मत" in value)
     ]
     ends = [i for i, value in enumerate(eff) if _is_valid_total(value)]
     if len(ends) == 0 and len(nota) == 1:
-        # 0) Part-I / 2017 EVM-only layout omitting separate Valid/Rejected columns:
-        #    [PS No, PS Name, Cands..., NOTA, Total, (optional Total Votes in EVM), (optional Tendered)].
+        # 0) Part-I / 2017 EVM-only layout omitting separate Valid/Rejected columns
+        #    OR duplicate [Total, Total Votes in EVM, Rejected, Tendered]:
         nc = nota[0]
         if len(starts) == 1:
             st0 = starts[0]
         elif single_row or (
-            len(starts) == 0 and any(_is_station_lead(top[i]) for i in range(min(3, nc)))
+            len(starts) == 0 and any(_is_station_lead(eff[i]) for i in range(min(3, nc)))
         ):
             lead = 0
-            while lead < min(3, nc) and (not top[lead] or _is_station_lead(top[lead])):
+            while lead < min(3, nc) and (not eff[lead] or _is_station_lead(eff[lead])):
                 lead += 1
             st0 = lead
         else:
             st0 = -1
         if st0 in (1, 2, 3) and nc > st0 + 1 and nc + 1 < len(eff) and _is_total(eff[nc + 1]):
             tail = eff[nc + 2 :]
+            rejected_col = None
             total_col = None
             tendered_col = None
             ok_tail = False
@@ -245,11 +354,24 @@ def classify(rows):
                 total_col, ok_tail = nc + 2, True
             elif len(tail) == 2 and _is_total(tail[0]) and _is_tendered(tail[1]):
                 total_col, tendered_col, ok_tail = nc + 2, nc + 3, True
+            elif len(tail) == 2 and _is_rejected(tail[0]) and _is_tendered(tail[1]):
+                rejected_col, tendered_col, ok_tail = nc + 2, nc + 3, True
+            elif len(tail) == 2 and _is_total(tail[0]) and _is_rejected(tail[1]):
+                total_col, rejected_col, ok_tail = nc + 2, nc + 3, True
+            elif (
+                len(tail) == 3
+                and _is_total(tail[0])
+                and _is_rejected(tail[1])
+                and _is_tendered(tail[2])
+            ):
+                total_col, rejected_col, tendered_col, ok_tail = nc + 2, nc + 3, nc + 4, True
             if ok_tail:
                 guj0 = _has_gujarati(headers[:1] if single_row else headers) and any(
                     re.search(r"[\u0a80-\u0aff]", eff[i]) for i in (0, nc + 1)
                 )
-                absent = ["rejected_votes"]
+                absent = []
+                if rejected_col is None:
+                    absent.append("rejected_votes")
                 if total_col is None:
                     absent.append("total_votes")
                 if tendered_col is None:
@@ -264,7 +386,7 @@ def classify(rows):
                         "candidate_end_exclusive": nc,
                         "nota": nc,
                         "valid_votes": nc + 1,
-                        "rejected_votes": None,
+                        "rejected_votes": rejected_col,
                         "total_votes": total_col,
                         "tendered_votes": tendered_col,
                     },
@@ -279,11 +401,20 @@ def classify(rows):
     if len(starts) == 1:
         start = starts[0]
     elif single_row or (
-        len(starts) == 0 and any(_is_station_lead(top[i]) for i in range(min(3, end)))
+        len(starts) == 0 and any(_is_station_lead(eff[i]) for i in range(min(3, end)))
     ):
         # Single-row or candidate+party header without "Valid votes cast in favour".
         lead = 0
-        while lead < min(3, end) and (not top[lead] or _is_station_lead(top[lead])):
+        while lead < min(3, end) and (
+            not eff[lead]
+            or _is_station_lead(eff[lead])
+            or (
+                lead == 1
+                and _slug(eff[lead]) == "totalvoting"
+                and len(rows) > 2
+                and bool(re.search(r"[A-Za-z\u0900-\u0d7f]", str(rows[2][1] or "")))
+            )
+        ):
             lead += 1
         start = lead
     else:
@@ -322,14 +453,21 @@ def classify(rows):
     if (
         nota == [end - 1]
         and end - 1 > start
-        and len(eff) in (end + 2, end + 3, end + 4)
+        and len(eff) in (end + 2, end + 3, end + 4, end + 5)
         and _is_rejected(eff[end + 1])
     ):
         tail = eff[end + 2 :]
         total_col = None
         tendered_col = None
         valid_tail = False
-        if len(tail) == 2 and _is_total(tail[0]) and _is_tendered(tail[1]):
+        if (
+            len(tail) == 3
+            and _is_total(tail[0])
+            and _is_test_or_invalid_aux(tail[1])
+            and _is_tendered(tail[2])
+        ):
+            total_col, tendered_col, valid_tail = end + 2, end + 4, True
+        elif len(tail) == 2 and _is_total(tail[0]) and _is_tendered(tail[1]):
             total_col, tendered_col, valid_tail = end + 2, end + 3, True
         elif len(tail) == 1 and _is_total(tail[0]):
             total_col, valid_tail = end + 2, True
@@ -520,7 +658,63 @@ def classify(rows):
         )
         return result
 
-    # 2b) ENCORE/Part-I layout omitting Rejected Votes: Valid -> NOTA -> Total -> [Tendered].
+    # 2a) ENCORE/Part-I layout omitting Total column: Valid -> Rejected -> NOTA -> [Tendered or blank].
+    if (
+        nota == [end + 2]
+        and _is_rejected(eff[end + 1])
+        and len(eff) in (end + 3, end + 4)
+        and (len(eff) == end + 3 or _is_tendered(eff[end + 3]) or not eff[end + 3])
+    ):
+        has_ten = len(eff) == end + 4 and _is_tendered(eff[end + 3])
+        absent = ["total_votes"] + ([] if has_ten else ["tendered_votes"])
+        result.update(
+            layout="gujarati_table_with_nota" if gujarati else "english_encore_without_total",
+            nota_status="present",
+            header_rows=1 if single_row else 2,
+            column_map={
+                "candidate_start": start,
+                "candidate_end_exclusive": end,
+                "valid_votes": end,
+                "rejected_votes": end + 1,
+                "nota": end + 2,
+                "total_votes": None,
+                "tendered_votes": end + 3 if has_ten else None,
+            },
+            columns=len(eff),
+            absent_in_observed_layout=absent,
+        )
+        return result
+
+    # 2b) Swapped NOTA & Rejected: Valid -> NOTA -> Rejected -> Total -> [Tendered] -> [optional dup Total].
+    if (
+        nota == [end + 1]
+        and len(eff) in (end + 4, end + 5, end + 6)
+        and _is_rejected(eff[end + 2])
+        and _is_total(eff[end + 3])
+        and (len(eff) == end + 4 or _is_tendered(eff[end + 4]))
+        and (len(eff) <= end + 5 or _is_total(eff[end + 5]))
+    ):
+        has_ten = len(eff) >= end + 5
+        absent = [] if has_ten else ["tendered_votes"]
+        result.update(
+            layout="gujarati_table_with_nota" if gujarati else "english_encore_with_nota",
+            nota_status="present",
+            header_rows=1 if single_row else 2,
+            column_map={
+                "candidate_start": start,
+                "candidate_end_exclusive": end,
+                "valid_votes": end,
+                "rejected_votes": end + 2,
+                "nota": end + 1,
+                "total_votes": end + 3,
+                "tendered_votes": end + 4 if has_ten else None,
+            },
+            columns=len(eff),
+            absent_in_observed_layout=absent,
+        )
+        return result
+
+    # 2c) ENCORE/Part-I layout omitting Rejected Votes: Valid -> NOTA -> Total -> [Tendered].
     if (
         nota == [end + 1]
         and len(eff) in (end + 3, end + 4)

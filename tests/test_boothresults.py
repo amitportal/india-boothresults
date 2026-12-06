@@ -142,3 +142,69 @@ def test_cli_init_run_pdf_and_admin_server(tmp_path: Path):
     corp = local_ocr.export_vlm_corpus(ws / "output", ws / "corpus")
     assert corp["records"] >= 1
     assert (ws / "corpus" / "train.jsonl").is_file()
+    assert manifest["l2_requests_used"] == 0
+    assert manifest["max_l2_requests"] == 100
+
+
+def test_v03_indic_double_struck_deskew_struct_net_and_l2_cap(tmp_path: Path):
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from india_boothresults import deskew, layout, neural_models
+
+    # 1. Indic digits normalization (Gujarati + Devanagari + Bengali -> ASCII)
+    assert layout_classification.normalize_digits("૧૨૩ / १२३ / ১২৩") == "123 / 123 / 123"
+
+    # 2. Shadow-bold double-struck row deduplication
+    ds_pages = [
+        {
+            "page": 1,
+            "width": 800,
+            "height": 600,
+            "text": "25-Tarabh",
+            "tables": [
+                {
+                    "rows": [
+                        ["Sr.No.", "Polling Station", "CAND A", "CAND B", "Total of Valid Votes", "Rejected Votes", "NOTA", "Total", "Tendered"],
+                        ["2255", "2255--TTAARRAABBHH--33", "110000", "220000", "330000", "00", "22", "330022", "00"],
+                    ]
+                }
+            ],
+        }
+    ]
+    canon = layout.canonical_tables(ds_pages)
+    assert canon[0]["tables"][0]["rows"][1][:5] == ["25", "25-TARABH-3", "100", "200", "300"]
+
+    # 3. Projection-variance table deskewing
+    img = Image.new("RGB", (400, 300), "white")
+    draw = ImageDraw.Draw(img)
+    for y in range(40, 260, 25):
+        draw.line([(30, y), (370, y)], fill="black", width=2)
+    tilted = img.rotate(-3.5, resample=Image.Resampling.BICUBIC, fillcolor="white")
+    fixed, ang = deskew.deskew_pil_image(tilted)
+    assert abs(ang - 3.5) <= 0.6
+    assert fixed.size[0] >= 400
+
+    # 4. Form20StructNet pure-NumPy feature extraction & deterministic forward pass
+    sample_rows = [
+        ["Sr.No.", "Polling Station", "CAND A", "CAND B", "Total of Valid Votes", "Rejected", "NOTA", "Total"],
+        ["1", "1", "100", "200", "300", "0", "2", "302"],
+        ["2", "2", "150", "250", "400", "0", "3", "403"],
+        ["3", "3", "120", "180", "300", "0", "1", "301"],
+    ]
+    feats = neural_models.extract_column_features(sample_rows)
+    assert feats.shape == (8, neural_models.COL_INPUT_DIM)
+    assert np.isfinite(feats).all()
+
+    # 5. Zero-Waste L2 budget enforcement (`--max-l2-requests 0` guarantees 0 L2 calls)
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    _make_sample_form20_pdf(pdf_dir / "AC01_Test.pdf")
+    manifest = local_ocr.run_folder(
+        pdf_dir,
+        tmp_path / "out",
+        enable_l2=True,
+        max_l2_requests=0,
+    )
+    assert manifest["l2_requests_used"] == 0
+    assert manifest["max_l2_requests"] == 0

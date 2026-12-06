@@ -8,8 +8,16 @@ from pathlib import Path
 DEFAULT_MODELS = {
     "boothresults_vlm": {
         "repo_id": "amitportal/india-boothresults",
-        "description": "Form 20 domain configuration, LoRA recipe & fine-tuned GGUF weights (when published)",
-        "allow_patterns": ["*.gguf", "config_boothresults.json", "README.md", "DATASET_SCHEMA.md"],
+        "description": "Trained Form20StructNet & Form20VisionCellNet weights (.safetensors/.npz), eval_report.json, LoRA recipe & GGUF artifacts",
+        "allow_patterns": [
+            "*.safetensors",
+            "*.npz",
+            "*.gguf",
+            "eval_report.json",
+            "config_boothresults.json",
+            "README.md",
+            "DATASET_SCHEMA.md",
+        ],
     },
     "paddleocr_vl_base": {
         "repo_id": "PaddlePaddle/PaddleOCR-VL-1.8",

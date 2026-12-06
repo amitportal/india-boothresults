@@ -204,6 +204,7 @@ def run_folder(
     local_vlm_url: str | None = None,
     local_vlm_model: str = "india-boothresults",
     enable_l2: bool = False,
+    max_l2_requests: int = 100,
 ) -> dict:
     """Process all Form 20 PDFs in `pdf_dir` into triangulated SQLite + CSVs + `/admin` workspace."""
     pdf_dir = Path(pdf_dir).resolve()
@@ -223,6 +224,8 @@ def run_folder(
     doc_records = []
     total_booths = 0
     total_votes = 0
+    l2_requests_used = 0
+    max_l2_budget = max(0, int(max_l2_requests))
 
     try:
         with (
@@ -281,7 +284,24 @@ def run_folder(
                             rows = []
                     if not rows:
                         rows = _try_local_fast_ocr(png_path)
-                    if not rows and enable_l2 and l2_openai.is_configured():
+                    if not rows:
+                        # Retry local OCR once after deterministic table deskewing before any L2 call
+                        try:
+                            from . import deskew
+
+                            deskewed_path = doc_out / f"page_{p['page']}_deskewed.png"
+                            _, angle = deskew.deskew_image_file(png_path, deskewed_path)
+                            if abs(angle) >= 0.4:
+                                rows = _try_local_fast_ocr(deskewed_path)
+                        except Exception:  # noqa: BLE001
+                            rows = []
+                    if (
+                        not rows
+                        and enable_l2
+                        and l2_requests_used < max_l2_budget
+                        and l2_openai.is_configured()
+                    ):
+                        l2_requests_used += 1
                         try:
                             rows = l2_openai.transcribe_page_image(png_path)
                         except Exception:  # noqa: BLE001
@@ -459,6 +479,8 @@ def run_folder(
         "usable_coverage_pct": round(usable_n * 100.0 / max(1, len(pdfs)), 2) if pdfs else 0.0,
         "booths": total_booths,
         "candidate_booth_votes": total_votes,
+        "l2_requests_used": l2_requests_used,
+        "max_l2_requests": max_l2_budget,
         "by_tier_documents": dict(tier_counts),
         "resolution_rule_counts": dict(rule_counts),
         "files": {
