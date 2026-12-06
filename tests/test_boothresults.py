@@ -1,0 +1,144 @@
+"""End-to-end tests for standalone `india-boothresults` package, CLI & `/admin` inspector."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from india_boothresults import cli, layout_classification, local_ocr, server, triangulate
+
+
+def _make_sample_form20_pdf(pdf_path: Path) -> None:
+    """Create a genuine native digital Form 20 PDF with ruled table lines using PyMuPDF."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=760, height=560)
+    page.insert_text((30, 35), "FORM 20 - FINAL RESULT SHEET", fontsize=11)
+    page.insert_text((30, 52), "ELECTION TO THE LEGISLATIVE ASSEMBLY", fontsize=10)
+    page.insert_text((30, 68), "Name of Assembly Constituency: 115-Matar", fontsize=10)
+    page.insert_text((30, 84), "Total No. of Electors: 250000", fontsize=10)
+
+    cols = [25, 185, 265, 345, 425, 505, 565, 615, 675, 735]
+    rows_data = [
+        ["Sr.No.", "Polling Station", "No. of Valid votes cast in favour of", "", "Total of Valid Votes", "Rejected Votes", "NOTA", "Total", "Tendered"],
+        ["", "", "CAND ALPHA", "CAND BETA", "", "", "", "", ""],
+        ["1", "1", "100", "200", "300", "0", "2", "302", "0"],
+        ["2", "2-A", "150", "50", "200", "0", "1", "201", "0"],
+        ["3", "3", "", "", "0", "0", "", "0", "0"],
+        ["Total Votes Polled at Polling Stations", "", "250", "250", "500", "0", "3", "503", "0"],
+        ["Total Votes Polled on Postal Ballot Papers", "", "10", "5", "15", "0", "0", "15", "0"],
+        ["Total Votes Polled", "", "260", "255", "515", "0", "3", "518", "0"],
+    ]
+    y0 = 105
+    rh = 32
+    shape = page.new_shape()
+    for r_idx in range(len(rows_data) + 1):
+        y = y0 + r_idx * rh
+        shape.draw_line((cols[0], y), (cols[-1], y))
+    for c_idx, x in enumerate(cols):
+        # Leave merged span across candidate columns on header row 0
+        if c_idx == 3:
+            shape.draw_line((x, y0 + rh), (x, y0 + len(rows_data) * rh))
+        else:
+            shape.draw_line((x, y0), (x, y0 + len(rows_data) * rh))
+    shape.finish(color=(0, 0, 0), width=0.8)
+    shape.commit()
+
+    for r_idx, row in enumerate(rows_data):
+        y = y0 + r_idx * rh + 19
+        for c_idx, text in enumerate(row):
+            if text:
+                page.insert_text((cols[c_idx] + 3, y), text, fontsize=7.5)
+    doc.save(str(pdf_path))
+    doc.close()
+
+
+def test_layout_parser_and_triangulation_rules():
+    rows = [
+        ["Sr.No.", "Polling Station", "CAND A", "CAND B", "NOTA", "Total Valid Votes"],
+        ["1", "1", "10", "20", "2", "30"],
+    ]
+    assert layout_classification.classify(rows)["layout"] == "english_form20a_nota_before_valid"
+
+    assert triangulate.standardize_booth_id("56-A") == "56A"
+    assert triangulate.standardize_booth_id("220(A)") == "220A"
+    assert triangulate.standardize_booth_id("1/326") == "1"
+
+    res = {
+        "document": {"document_id": "d1", "ac_no": 10, "year": 2022, "house": "assembly"},
+        "candidates": ["Cand A", "Cand B"],
+        "booths": [
+            {"booth_id": "90-A", "serial_no": 90, "page": 1, "candidate_votes": [0, 0], "valid_votes": 0, "rejected_votes": 0, "nota": 0, "total_votes": 0},
+            {"booth_id": "90(A)", "serial_no": 90, "page": 1, "candidate_votes": [18, 20], "valid_votes": 33, "rejected_votes": 0, "nota": 1, "total_votes": 34},
+        ],
+        "summaries": [
+            {"kind": "evm_total", "candidate_votes": [13, 20], "valid_votes": 33, "rejected_votes": 0, "nota": 1, "total_votes": 34}
+        ],
+        "issues": [{"check": "duplicate_booth_id"}, {"check": "row_candidate_sum"}],
+    }
+    tri = triangulate.triangulate_document(res, {"ac_no": 10, "year": 2022, "house": "assembly"})
+    assert len(tri["booths"]) == 1
+    assert tri["booths"][0]["booth_id"] == "90A"
+    assert tri["booths"][0]["candidate_votes"] == [13, 20]
+    rules = {t["rule"] for t in tri["resolution_traces"]}
+    assert "dropped_all_zero_duplicate_booth" in rules
+    assert "ocr_digit_confusion_row_and_col_verified" in rules
+
+
+def test_cli_init_run_pdf_and_admin_server(tmp_path: Path):
+    ws = tmp_path / "ws"
+    cli.main(["init", str(ws)])
+    assert (ws / "pdfs").is_dir()
+    assert (ws / ".env.example").is_file()
+
+    pdf_file = ws / "pdfs" / "AC115_Matar.pdf"
+    _make_sample_form20_pdf(pdf_file)
+
+    manifest = local_ocr.run_folder(
+        ws / "pdfs",
+        ws / "output",
+        election_id="gujarat-2024-assembly-general",
+        year=2024,
+        house="assembly",
+    )
+    assert manifest["total_pdfs"] == 1
+    assert manifest["usable_documents"] == 1
+    assert manifest["booths"] == 3
+    assert manifest["candidate_booth_votes"] == 6
+
+    with sqlite3.connect(ws / "output" / "boothresults_usable.sqlite") as db:
+        booths = db.execute("SELECT booth_id, raw_booth_id, probable_cause FROM booths ORDER BY serial_index").fetchall()
+    assert booths[0][0] == "1"
+    assert booths[1][0] == "2A" and booths[1][1] == "2-A"
+    assert booths[2][0] == "3" and booths[2][2] == "unfunctional_or_zero_turnout_booth"
+
+    # Test standalone FastAPI /admin visual inspector
+    app = server.create_app(ws / "output")
+    client = TestClient(app)
+    r_html = client.get("/admin")
+    assert r_html.status_code == 200
+    assert "Form 20 Visual Inspector" in r_html.text
+
+    r_docs = client.get("/api/documents")
+    assert r_docs.status_code == 200
+    doc_id = r_docs.json()["items"][0]["document_id"]
+
+    r_det = client.get(f"/api/document/{doc_id}")
+    assert r_det.status_code == 200
+    assert len(r_det.json()["booths"]) == 3
+
+    r_png = client.get(f"/api/document/{doc_id}/page/1.png")
+    assert r_png.status_code == 200
+    assert r_png.headers["content-type"] == "image/png"
+
+    r_sugg = client.post("/api/suggestions", json={"document_id": doc_id, "page": 1, "note": "Looks great!"})
+    assert r_sugg.status_code == 200
+    assert (ws / "output" / "suggestions.jsonl").is_file()
+
+    # Verify VLM corpus export
+    corp = local_ocr.export_vlm_corpus(ws / "output", ws / "corpus")
+    assert corp["records"] >= 1
+    assert (ws / "corpus" / "train.jsonl").is_file()

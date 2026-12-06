@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>India Booth Results · Form 20 Visual Inspector</title>
+  <style>
+    :root { --bg: #f6faf8; --card: #fff; --ink: #112a24; --muted: #4b655e; --accent: #0f766e; --border: #d5e4dd; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); }
+    header { padding: 18px 24px; background: linear-gradient(135deg,#0f2623,#184e43); color: #eefaf6; display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 20px; }
+    header p { margin: 4px 0 0; font-size: 13px; color: #b7ded2; }
+    main { max-width: 1400px; margin: 20px auto; padding: 0 20px 40px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .kpi span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; }
+    .kpi strong { font-size: 24px; color: var(--ink); }
+    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    select, input, button, textarea { padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border); font-size: 13px; }
+    button { background: var(--accent); color: #fff; border-color: var(--accent); cursor: pointer; font-weight: 600; }
+    button.sec { background: #fff; color: var(--ink); border-color: var(--border); }
+    .grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+    .list { background: var(--card); border: 1px solid var(--border); border-radius: 10px; max-height: 760px; overflow: auto; }
+    .doc-item { width: 100%; text-align: left; background: #fff; color: var(--ink); border: 0; border-bottom: 1px solid #e7f0ec; padding: 11px 12px; border-radius: 0; font-weight: 400; }
+    .doc-item:hover, .doc-item.active { background: #eaf7f2; }
+    .detail { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; min-height: 460px; }
+    .tag { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 600; background: #edf5f1; color: #16443b; margin-right: 4px; }
+    .trace-box { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 10px 12px; margin: 12px 0; font-size: 12.5px; color: #065f46; }
+    .canvas { border: 1px solid var(--border); border-radius: 8px; background: #f2f6f4; padding: 8px; max-height: 620px; overflow: auto; text-align: center; margin: 10px 0; }
+    .canvas img { max-width: 100%; height: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+    th, td { border-bottom: 1px solid #e6efeb; padding: 7px 8px; text-align: left; font-variant-numeric: tabular-nums; }
+    th { background: #f4f9f7; }
+    @media(max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>India Booth Results · Form 20 Visual Inspector</h1>
+      <p>Inspect source PDF scans side-by-side with parsed booth tables, algorithmic triangulation traces, and operator hints.</p>
+    </div>
+    <div id="ws-label" style="font-size:12px;color:#b7ded2"></div>
+  </header>
+  <main>
+    <section class="kpis">
+      <div class="kpi"><span>Usable Documents</span><strong id="k-docs">—</strong></div>
+      <div class="kpi"><span>Coverage</span><strong id="k-cov">—</strong></div>
+      <div class="kpi"><span>Exported Booths</span><strong id="k-booths">—</strong></div>
+      <div class="kpi"><span>Candidate-Booth Votes</span><strong id="k-votes">—</strong></div>
+    </section>
+    <div class="toolbar">
+      <select id="f-tier">
+        <option value="">All verification tiers</option>
+        <option value="tier_1_native_reconciled">Tier 1 · Native Reconciled</option>
+        <option value="tier_2_ocr_fully_reconciled">Tier 2 · OCR Fully Reconciled</option>
+        <option value="tier_3_evm_booths_verified">Tier 3 · EVM Booths Verified</option>
+        <option value="tier_4_partial_booths_sanity_checked">Tier 4 · Partial Sanity-Checked</option>
+        <option value="tier_0_unusable">Tier 0 · Needs Recovery</option>
+      </select>
+      <input id="f-q" placeholder="Filter filename, AC #, or diagnostic code..." style="min-width:260px" />
+      <button id="f-go" type="button">Filter</button>
+    </div>
+    <div class="grid">
+      <div class="list" id="doc-list"></div>
+      <div class="detail" id="doc-detail">Select a Form 20 document on the left to inspect its PDF scan, parsed votes, and triangulation traces.</div>
+    </div>
+  </main>
+  <script>
+    const el = id => document.getElementById(id);
+    const fmt = v => Number(v || 0).toLocaleString();
+    let activeId = null;
+
+    async function loadSummary() {
+      const s = await (await fetch('/api/summary')).json();
+      el('ws-label').textContent = s.workspace || '';
+      const m = s.manifest || {};
+      el('k-docs').textContent = `${fmt(m.usable_documents)} / ${fmt(m.total_pdfs)}`;
+      el('k-cov').textContent = `${Number(m.usable_coverage_pct || 0).toFixed(1)}%`;
+      el('k-booths').textContent = fmt(m.booths);
+      el('k-votes').textContent = fmt(m.candidate_booth_votes);
+    }
+
+    async function loadDocs() {
+      const p = new URLSearchParams({ tier: el('f-tier').value, q: el('f-q').value });
+      const data = await (await fetch('/api/documents?' + p)).json();
+      const box = el('doc-list');
+      box.replaceChildren();
+      for (const item of data.items) {
+        const b = document.createElement('button');
+        b.className = 'doc-item' + (item.document_id === activeId ? ' active' : '');
+        b.innerHTML = `<strong>${item.filename}</strong><div style="font-size:12px;color:#4b655e;margin:3px 0">AC ${item.ac_no ?? '?'} · ${fmt(item.booths_exported)} booths · ${item.candidates} cands</div><div><span class="tag">${item.verification_tier}</span></div>`;
+        b.onclick = () => inspectDoc(item.document_id);
+        box.append(b);
+      }
+      if (!data.items.length) box.textContent = 'No documents match.';
+    }
+
+    async function inspectDoc(docId) {
+      activeId = docId;
+      const d = await (await fetch('/api/document/' + encodeURIComponent(docId))).json();
+      const doc = d.document;
+      let page = 1;
+      const box = el('doc-detail');
+      box.innerHTML = `
+        <h3 style="margin:0 0 6px">${doc.filename} · AC ${doc.ac_no ?? '?'}</h3>
+        <div style="font-size:12.5px;color:#4b655e;margin-bottom:10px">
+          <span class="tag">${doc.verification_tier}</span>
+          Booths: ${fmt(doc.booths_exported)} (${fmt(doc.booths_row_sum_verified)} row-sum verified) ·
+          Candidates: ${doc.candidates} · Pages: ${d.page_count}
+        </div>
+        <div class="toolbar">
+          <button class="sec" id="p-prev">← Prev</button>
+          <span id="p-lbl" style="align-self:center;font-size:13px">Page 1 / ${d.page_count || 1}</span>
+          <button class="sec" id="p-next">Next →</button>
+        </div>
+        <div class="canvas"><img id="p-img" alt="Form 20 page scan" /></div>
+      `;
+      const renderPage = () => {
+        el('p-img').src = `/api/document/${encodeURIComponent(docId)}/page/${page}.png?dpi=150`;
+        el('p-lbl').textContent = `Page ${page} / ${d.page_count || 1}`;
+      };
+      if (d.page_count > 0) renderPage();
+      el('p-prev').onclick = () => { if (page > 1) { page--; renderPage(); } };
+      el('p-next').onclick = () => { if (page < d.page_count) { page++; renderPage(); } };
+
+      if (d.resolution_traces.length) {
+        const tb = document.createElement('div');
+        tb.className = 'trace-box';
+        tb.innerHTML = `<strong>Algorithmic Resolutions & Triangulation Traces (${d.resolution_traces.length})</strong>` +
+          d.resolution_traces.map(t => `<div>✓ ${t.rule} · ${JSON.stringify(t)}</div>`).join('');
+        box.append(tb);
+      }
+
+      if (d.candidates.length) {
+        const det = document.createElement('details');
+        det.open = true;
+        det.innerHTML = `<summary><strong>Candidates (${d.candidates.length})</strong></summary><table><thead><tr><th>#</th><th>Candidate</th><th>Summed Booth Votes</th><th>Printed EVM</th></tr></thead><tbody>` +
+          d.candidates.map(c => `<tr><td>${c.candidate_number}</td><td>${c.candidate}</td><td>${fmt(c.booth_sum_votes)}</td><td>${c.printed_evm_votes ?? '—'}</td></tr>`).join('') +
+          `</tbody></table>`;
+        box.append(det);
+      }
+
+      if (d.booths.length) {
+        const bdet = document.createElement('details');
+        bdet.style.marginTop = '10px';
+        bdet.innerHTML = `<summary><strong>Standardised Booths Preview (${d.booths.length})</strong></summary><table><thead><tr><th>Page</th><th>Booth ID</th><th>Valid</th><th>Rej</th><th>NOTA</th><th>Total</th><th>Status / Probable Cause</th></tr></thead><tbody>` +
+          d.booths.map(b => `<tr><td>${b.page ?? '-'}</td><td>${b.booth_id}${b.raw_booth_id && b.raw_booth_id !== b.booth_id ? ' (' + b.raw_booth_id + ')' : ''}</td><td>${b.valid_votes ?? '—'}</td><td>${b.rejected_votes ?? '—'}</td><td>${b.nota ?? '—'}</td><td>${b.total_votes ?? '—'}</td><td>${b.probable_cause || (b.row_sum_verified ? 'verified' : 'mismatch')}</td></tr>`).join('') +
+          `</tbody></table>`;
+        box.append(bdet);
+      }
+
+      const sdiv = document.createElement('div');
+      sdiv.style.marginTop = '14px';
+      sdiv.innerHTML = `
+        <h4 style="margin:0 0 6px">Leave an Operator Hint / Suggestion</h4>
+        <textarea id="s-note" rows="2" style="width:100%;margin-bottom:6px" placeholder="Note a layout quirk, header pattern, or correction hint..."></textarea>
+        <button id="s-save" type="button">Save hint</button>
+        <span id="s-msg" style="margin-left:8px;font-size:12px;color:#4b655e"></span>
+      `;
+      box.append(sdiv);
+      el('s-save').onclick = async () => {
+        const note = el('s-note').value.trim();
+        if (note.length < 3) return;
+        const r = await fetch('/api/suggestions', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ document_id: docId, page, note })
+        });
+        el('s-msg').textContent = r.ok ? 'Saved to workspace/suggestions.jsonl' : 'Failed to save';
+        if (r.ok) el('s-note').value = '';
+      };
+    }
+
+    el('f-go').onclick = loadDocs;
+    el('f-q').addEventListener('keydown', e => { if (e.key === 'Enter') loadDocs(); });
+    loadSummary().then(loadDocs);
+  </script>
+</body>
+</html>

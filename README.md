@@ -1,0 +1,109 @@
+# India Booth Results (`india-boothresults`)
+
+Open-source, plug-and-play extraction, deterministic mathematical verification, algorithmic triangulation, VLM training kit, and visual `/admin` inspector for **Indian Election Commission Form 20 (Final Result Sheet — Polling Station Wise Votes)** PDFs.
+
+- **HuggingFace Model & Weights**: [`amitportal/india-boothresults`](https://huggingface.co/amitportal/india-boothresults)
+- **HuggingFace Dataset (Gujarat Post-2008 Verified & 4-Tier Release)**: [`datasets/amitportal/india-boothresults`](https://huggingface.co/datasets/amitportal/india-boothresults)
+- **License**: `CC-BY-SA-4.0`
+
+---
+
+## Why This Exists
+
+Official Form 20 PDFs published by State Chief Electoral Officers across India mix native digital tables with low-DPI scanned images, rotated vertical candidate headers, auxiliary booths (`56-A`, `90(A)`, `348/A`), blank unfunctional booths, merged cells, and single-digit OCR confusions.
+
+`india-boothresults` runs **100% offline by default (zero API keys required)** and outputs clean, source-hashed SQLite + CSVs with explicit quality tiers and audit traces for every triangulated cell:
+
+```
+Form 20 PDFs
+  ├── 1. Native PDF Table Extraction (pdfplumber + geometry recovery)
+  ├── 2. Local Fast OCR Fallback (optional RapidOCR)
+  ├── 3. Local VLM L1 Fallback (optional localhost llama-server / PaddleOCR-VL-1.8)
+  ├── 4. Optional Generic OpenAI-Compatible Vision L2 (FORM20_L2_BASE_URL / API_KEY / MODEL)
+  ├── 5. Deterministic Form 20 Parser (v0.6.0) + Layout Classifier (v1.6.0)
+  ├── 6. Algorithmic Triangulation & Canonical Standardisation (56A IDs, row+col verified repairs)
+  └── 7. Clean Outputs: boothresults_usable.sqlite + CSVs + Visual /admin Inspector
+```
+
+---
+
+## Quickstart (3 Commands, Zero API Keys)
+
+```bash
+# Install from source (Python 3.11+)
+pip install -e ".[ocr]"
+
+# 1. Initialize a clean workspace
+india-boothresults init ./my-state-form20
+
+# 2. Drop Form 20 PDFs into ./my-state-form20/pdfs/ and run offline extraction + triangulation
+india-boothresults run \
+  --pdf-dir ./my-state-form20/pdfs \
+  --out ./my-state-form20/output \
+  --election-id gujarat-2022-assembly-general \
+  --year 2022 \
+  --house assembly
+
+# 3. Launch the visual /admin PDF & triangulation inspector
+india-boothresults admin --workspace ./my-state-form20/output --port 8810
+```
+
+Open **`http://127.0.0.1:8810/admin`** in your browser to inspect rendered PDF pages side-by-side with extracted booth votes, green triangulation trace cards, and the operator hint form.
+
+### Optional: Download Open-Weights Models for Local VLM L1
+
+```bash
+india-boothresults download-models --out ./my-state-form20/models
+```
+
+### Optional: Plug In Any OpenAI-Compatible Vision L2 Endpoint
+
+If you want to send unresolved scanned pages to your own vision model (local Ollama/vLLM or any cloud OpenAI-compatible API), set standard environment variables and pass `--enable-l2`:
+
+```bash
+export FORM20_L2_BASE_URL="https://api.openai.com/v1"
+export FORM20_L2_API_KEY="your-key"
+export FORM20_L2_MODEL="gpt-4o-mini"
+
+india-boothresults run --pdf-dir ./pdfs --out ./output --enable-l2
+```
+
+Every L2 proposal is still verified deterministically against row sums and column totals; expected votes are never sent to the model.
+
+---
+
+## Algorithmic Triangulation & Standardisation Guarantees
+
+Every repair records an explicit audit entry in `resolution_traces` and `booths.probable_cause` while preserving raw source values (`raw_booth_id`, `pages.json`, `source_sha256`):
+
+1. **Zero-Turnout / Unfunctional Booths**: Rows with `valid_votes == 0` and `total_votes == 0` whose candidate cells are blank are serialized cleanly as `0` with `probable_cause="unfunctional_or_zero_turnout_booth"`.
+2. **Canonical Auxiliary Booth IDs & Sorting**: Normalizes `56-A`, `56(A)`, `56/A`, `1/326` → `56A`, `1` (retaining `raw_booth_id`) and sorts canonically (`1, 2, ..., 89, 90, 90A, 90B, 91`).
+3. **All-Zero Duplicate Cleanup**: Drops redundant all-zero duplicate rows when a counted duplicate exists for the same booth.
+4. **Subset-Blank Zero Fill & Single-Blank Triangulation**: Fills blank cells as `0` when printed peer cells already equal `valid_votes`, or imputes a single missing cell only when horizontal `valid_votes` and vertical column sums agree.
+5. **Merged-Cell Splitting**: Splits merged adjacent integer tokens (e.g. `"13 9"` or `"48"` → `4, 8`) only when a unique split satisfies both `valid_votes` and `total_votes`.
+6. **Single-Digit OCR Confusion Repair**: Corrects classic 1-digit OCR confusions (`3↔8`, `1↔7`, `5↔6`, `0↔8`, `0↔6`, `2↔7`, `1↔4`, `0↔9`) **only when confirmed by both horizontal row sum and vertical column/total sum**.
+7. **Non-Blocking House Stationery Checks & Cross-AC Verification**: Treats Assembly stationery headers on Parliamentary segments as non-blocking; verifies AC identity via ECI vote-vector cosine similarity and quarantines genuine wrong-AC PDFs safely without losing parsed pages.
+8. **Missing Booth Serial & Missing-Page Gap Analysis**: Distinguishes probable unfunctional/merged single booths from multi-booth unparsed page gaps using interior `avg_booths_per_page`.
+
+---
+
+## Output Database Schema (`boothresults_usable.sqlite`)
+
+| Table | Purpose |
+|---|---|
+| `documents` | Per-PDF metadata, 4-tier verification label, `source_sha256`, coverage & diagnostics |
+| `candidates` | Constituency candidates with summed booth votes vs printed EVM total |
+| `booths` | Canonically sorted polling stations (`56A`), raw IDs, metrics, `row_sum_verified`, `probable_cause` |
+| `candidate_booth_votes` | Long-format `(document_id, booth_id, candidate_number, candidate, votes)` |
+| `missing_or_imputed_booths` | Serial gaps classified as unfunctional/merged booths or missing-page ranges |
+| `resolution_traces` | Complete JSON audit log of every algorithmic repair applied |
+
+---
+
+## Retraining for Other Indian States & Languages
+
+See [`training/DATASET_SCHEMA.md`](training/DATASET_SCHEMA.md) and [`training/train_lora.py`](training/train_lora.py) for the leak-free constituency-split JSONL format and QLoRA fine-tuning script targeting `PaddlePaddle/PaddleOCR-VL-1.8`.
+
+## Contributing & AI Coding Agents
+
+Issues and Pull Requests are warmly welcome — especially for new state layouts, regional scripts, and benchmark fixtures! See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md).
