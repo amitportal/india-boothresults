@@ -67,6 +67,8 @@ Repository = "https://github.com/amitportal/india-boothresults"
 Issues = "https://github.com/amitportal/india-boothresults/issues"
 "HuggingFace Model" = "https://huggingface.co/amitportal/india-boothresults"
 "HuggingFace Dataset" = "https://huggingface.co/datasets/amitportal/india-boothresults"
+"Harvard Dataverse" = "https://doi.org/10.7910/DVN/FBG1EJ"
+"Harvard Dataverse Collection" = "https://dataverse.harvard.edu/dataverse/india_boothresults"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/india_boothresults"]

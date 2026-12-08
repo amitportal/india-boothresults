@@ -32,7 +32,7 @@
 <text x="167" y="182" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">2009 Lok Sabha (182)</text>
 <rect x="175" y="171" width="440.1" height="14" rx="2" fill="#1d4ed8"/>
 <text x="620.1" y="182" font-family="DejaVu Sans, Arial" font-size="10" font-weight="bold" fill="#111827">97.8%</text>
-<text x="167" y="204" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">2009-2026 Bye-Elec (53)</text>
+<text x="167" y="204" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">2009-2026 Bye-Elec (63)</text>
 <rect x="175" y="193" width="450.0" height="14" rx="2" fill="#047857"/>
 <text x="630.0" y="204" font-family="DejaVu Sans, Arial" font-size="10" font-weight="bold" fill="#111827">100.0%</text>
 <text x="167" y="226" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">2007 Assembly* (182)</text>
@@ -44,5 +44,5 @@
 <text x="167" y="270" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">2002 Assembly* (182)</text>
 <rect x="175" y="259" width="368.6" height="14" rx="2" fill="#b45309"/>
 <text x="548.5" y="270" font-family="DejaVu Sans, Arial" font-size="10" font-weight="bold" fill="#111827">81.9%</text>
-<text x="175" y="314" font-family="DejaVu Sans, Arial" font-size="9.5" fill="#6b7280">Blue/Green: Post-2008 delimitation era (1319/1330 = 99.17%).  Amber (*): Era-isolated Pre-2008 (439/538 = 81.60%).</text>
+<text x="175" y="314" font-family="DejaVu Sans, Arial" font-size="9.5" fill="#6b7280">Blue/Green: Post-2008 era (1319/1330 = 99.17%).  Amber (*): Era-isolated Pre-2008 (439/538 = 81.60%).</text>
 </svg>

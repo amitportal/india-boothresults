@@ -18,6 +18,7 @@ DEFAULT_MODELS = {
             "config_boothresults.json",
             "config_form20former_v2.json",
             "form20former_paper.pdf",
+            "form20former_paper.docx",
             "form20former_paper.md",
             "README.md",
             "DATASET_SCHEMA.md",

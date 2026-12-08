@@ -2,9 +2,10 @@
 
 Open-source, plug-and-play extraction, deterministic mathematical verification, **`Form20Former-v2`** conservation-constrained multimodal neural suite, 4-way printed-table extractor, algorithmic 2D triangulation, VLM training kit, and visual `/admin` inspector for **Indian Election Commission Form 20 (Final Result Sheet — Polling Station Wise Votes)** PDFs.
 
-- **Research Paper (`v0.4.0`)**: [`paper/form20former_paper.pdf`](paper/form20former_paper.pdf) · [`paper/form20former_paper.md`](paper/form20former_paper.md) · [`paper/form20former_paper.tex`](paper/form20former_paper.tex)
+- **Research Paper (`v0.4.0`, Full 10-Page Technical Paper)**: [`paper/form20former_paper.pdf`](paper/form20former_paper.pdf) · [`paper/form20former_paper.docx`](paper/form20former_paper.docx) · [`paper/form20former_paper.md`](paper/form20former_paper.md) · [`paper/form20former_paper.tex`](paper/form20former_paper.tex)
 - **HuggingFace Model & Weights (`Form20Former-v2` + `Nano-v1`)**: [`amitportal/india-boothresults`](https://huggingface.co/amitportal/india-boothresults)
 - **HuggingFace Dataset (24-Year Gujarat 2002–2026 Native + Era-Isolated 4-Tier Releases)**: [`datasets/amitportal/india-boothresults`](https://huggingface.co/datasets/amitportal/india-boothresults)
+- **Harvard Dataverse Permanent Archive (30 Clean Per-Election CSVs + All 1,868 Standardized Official PDFs)**: [`doi.org/10.7910/DVN/FBG1EJ`](https://doi.org/10.7910/DVN/FBG1EJ) · Collection: [`dataverse.harvard.edu/dataverse/india_boothresults`](https://dataverse.harvard.edu/dataverse/india_boothresults)
 - **License**: `CC-BY-SA-4.0`
 
 ---
@@ -53,6 +54,12 @@ Trained on strictly leak-free `(state, election_id, ac_no)` 82/9/9 constituency-
 - **Post-2008 Election Coverage (`boundary_vintage='post_2008'`)**: `100.0%` on `2022 Assembly` (`182/182`), `2012 Assembly` (`182/182`), and all `20` bye-elections (`2009–2026`); `99.5%` on `2017 Assembly` (`181/182`); `99.4%` on `2024 Lok Sabha` (`174/175`); `98.9%` on `2019 Lok Sabha` (`180/182`); `98.4%` on `2014 Lok Sabha` (`179/182`); `97.8%` on `2009 Lok Sabha` (`178/182`).
 - **Pre-2008 Election Coverage (`boundary_vintage='pre_2008'`, strictly isolated)**: `2007 Assembly` `150/182` (`82.4%`), `2002 Assembly` `149/182` (`81.9%`), `2004 Lok Sabha` `140/174` (`80.5%`), plus explicit provenance flagging of official RO Excel `=SUM()` truncation bugs (`2007 1-Abdasa`: `ro_excel_truncated_valid_sum_first_3_of_6`).
 - **Head-to-Head Gain vs Raw Cascade**: Strictly better on **`346`** post-2008 constituencies (`41` unlocked from `0` booths) with **`+24,993`** net additional exact row-sum-verified booths (`0` regressions under Pareto selection).
+
+### 3. Real-PDF Messy Scan & Crop Pathology Evidence
+
+![Full-Page Messy PDF Showcase: 2019 Lok Sabha AC 20 Kheralu](paper/figures/fig_messy_fullpage_showcase.png)
+
+![Six Real Form 20 Crop Pathologies](paper/figures/fig_crop_pathology_gallery.png)
 
 ---
 
