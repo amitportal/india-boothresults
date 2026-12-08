@@ -6,7 +6,7 @@ Open-source, plug-and-play extraction, deterministic mathematical verification, 
 - **HuggingFace Model & Weights (`Form20Former-v2` + `Nano-v1`)**: [`amitportal/india-boothresults`](https://huggingface.co/amitportal/india-boothresults)
 - **HuggingFace Dataset (24-Year Gujarat 2002–2026 Native + Era-Isolated 4-Tier Releases)**: [`datasets/amitportal/india-boothresults`](https://huggingface.co/datasets/amitportal/india-boothresults)
 - **Harvard Dataverse Permanent Archive (30 Clean Per-Election CSVs + All 1,868 Standardized Official PDFs)**: [`doi.org/10.7910/DVN/FBG1EJ`](https://doi.org/10.7910/DVN/FBG1EJ) · Collection: [`dataverse.harvard.edu/dataverse/india_boothresults`](https://dataverse.harvard.edu/dataverse/india_boothresults)
-- **License**: `CC-BY-SA-4.0`
+- **License**: [`GNU Affero General Public License v3.0 (AGPL-3.0)`](LICENSE)
 
 ---
 

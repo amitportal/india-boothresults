@@ -7,7 +7,7 @@ name = "india-boothresults"
 version = "0.4.0"
 description = "Open-source Indian Election Commission Form 20 booth-level results extractor, algorithmic triangulation engine, VLM training kit & visual /admin inspector"
 readme = "README.md"
-license = { text = "CC-BY-SA-4.0" }
+license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.11"
 authors = [{ name = "Amit Kumar" }]
 keywords = [
@@ -25,6 +25,7 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Information Analysis",

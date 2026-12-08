@@ -21,4 +21,4 @@ pytest -q tests
 - Never invent votes to force a sum to pass without a deterministic, auditable horizontal + vertical proof recorded in `resolution_traces`.
 - Keep source blanks distinct from `0` unless proved by exact row sums (with `probable_cause` logged).
 - Never commit API keys, `.env` files, or raw copyrighted/private credentials.
-- All code and documentation contributions are licensed under **CC BY-SA 4.0**.
+- All code and documentation contributions are licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
