@@ -841,35 +841,7 @@ def canonical_tables(pages):
                 from .pollsheet_former import infer_table_with_pollsheet_former
 
                 cls_after = _classify_after(rows[:4])
-                need_neural = cls_after["layout"] == "unclassified"
-                if not need_neural and len(rows) >= 5:
-                    cm_a = cls_after.get("column_map") or {}
-                    vv_c = cm_a.get("valid_votes")
-                    st_c = cm_a.get("candidate_start")
-                    en_c = cm_a.get("candidate_end_exclusive")
-                    nota_c = cm_a.get("nota")
-                    if isinstance(vv_c, int) and isinstance(st_c, int) and isinstance(en_c, int):
-                        sample_body = [r for r in rows[2:18] if _looks_like_data_after(r)]
-                        if len(sample_body) >= 3:
-                            valid_sum_hits = 0
-                            for r in sample_body:
-                                vv_i = _nonneg_int(r[vv_c]) if vv_c < len(r) else None
-                                if vv_i is None:
-                                    continue
-                                c_list = []
-                                for ci in range(st_c, en_c):
-                                    raw_c = str(r[ci] or "").strip() if ci < len(r) else ""
-                                    if raw_c in ("-", "--", "—"):
-                                        c_list.append(0)
-                                    else:
-                                        c_list.append(_nonneg_int(raw_c))
-                                if all(v is not None for v in c_list):
-                                    nv_i = _nonneg_int(r[nota_c]) if isinstance(nota_c, int) and nota_c < len(r) else None
-                                    if sum(c_list) == vv_i or (nv_i is not None and sum(c_list) + nv_i == vv_i):
-                                        valid_sum_hits += 1
-                            if valid_sum_hits == 0:
-                                need_neural = True
-                if need_neural:
+                if cls_after["layout"] == "unclassified":
                     # Also try trimming trailing 100%-empty data columns (e.g. Viramgam 2024 / Dhari 2012)
                     work_for_neural = rows
                     if len(rows) >= 5 and rows[0]:
@@ -962,6 +934,76 @@ def canonical_tables(pages):
                     )
 
     _stitch_and_harmonize_multi_width_pages(pages)
+
+    # After cross-page horizontal wide-ballot stitching, re-check classified tables whose
+    # candidate columns still yield 0 exact row-sum hits (e.g. shifted headers / trailing blank cols)
+    # and try conservation-verified Form20AxialFormer-Nano fallback.
+    from .neural_models import infer_header_with_struct_net as _infer_struct_post
+    from .pollsheet_former import infer_table_with_pollsheet_former as _infer_pf_post
+
+    for page in pages:
+        for ti, table in enumerate(page.get("tables") or []):
+            t_rows = table.get("rows") or []
+            if len(t_rows) < 5 or not t_rows[0]:
+                continue
+            cls_post = _classify_cont(t_rows[:4])
+            if cls_post["layout"] == "unclassified":
+                continue
+            cm_a = cls_post.get("column_map") or {}
+            vv_c = cm_a.get("valid_votes")
+            st_c = cm_a.get("candidate_start")
+            en_c = cm_a.get("candidate_end_exclusive")
+            nota_c = cm_a.get("nota")
+            if not (isinstance(vv_c, int) and isinstance(st_c, int) and isinstance(en_c, int)):
+                continue
+            sample_body = [r for r in t_rows[2:18] if _is_data_cont(r)]
+            if len(sample_body) < 3:
+                continue
+            valid_sum_hits = 0
+            for r in sample_body:
+                vv_i = _nonneg_int(r[vv_c]) if vv_c < len(r) else None
+                if vv_i is None:
+                    continue
+                c_list = []
+                for ci in range(st_c, en_c):
+                    raw_c = str(r[ci] or "").strip() if ci < len(r) else ""
+                    if raw_c in ("-", "--", "—"):
+                        c_list.append(0)
+                    else:
+                        c_list.append(_nonneg_int(raw_c))
+                if all(v is not None for v in c_list):
+                    nv_i = _nonneg_int(r[nota_c]) if isinstance(nota_c, int) and nota_c < len(r) else None
+                    if sum(c_list) == vv_i or (nv_i is not None and sum(c_list) + nv_i == vv_i):
+                        valid_sum_hits += 1
+            if valid_sum_hits == 0:
+                work_for_neural = t_rows
+                body_chk = [r for r in t_rows[2:] if _is_data_cont(r)]
+                if len(body_chk) >= 3:
+                    trim_w = len(t_rows[0])
+                    while trim_w > 5 and all(not str(r[trim_w - 1] or "").strip() for r in body_chk):
+                        trim_w -= 1
+                    if trim_w < len(t_rows[0]):
+                        work_for_neural = [r[:trim_w] for r in t_rows]
+                neural_rows = _infer_pf_post(work_for_neural)
+                neural_tag = "pollsheet_former_2d_table_inferred"
+                if neural_rows is None and work_for_neural is not t_rows:
+                    neural_rows = _infer_pf_post(t_rows)
+                if neural_rows is None:
+                    neural_rows = _infer_struct_post(work_for_neural)
+                    neural_tag = "neural_struct_net_header_inferred"
+                if neural_rows is not None:
+                    extra_hdr = len(neural_rows) - len(t_rows)
+                    table["rows"] = neural_rows
+                    if extra_hdr > 0 and table.get("row_bboxes"):
+                        table["row_bboxes"] = [table["row_bboxes"][0]] * extra_hdr + table["row_bboxes"]
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": neural_tag,
+                            "page": page["page"],
+                            "table": ti,
+                            "numeric_cells_changed": 0,
+                        }
+                    )
 
     # Unify OCR-jittered candidate header names across same-column_map pages of scanned/neural PDFs
     # (never alters numeric vote cells; preserves original column order and column_map exactly).
