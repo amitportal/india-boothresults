@@ -208,3 +208,39 @@ def test_v03_indic_double_struck_deskew_struct_net_and_l2_cap(tmp_path: Path):
     )
     assert manifest["l2_requests_used"] == 0
     assert manifest["max_l2_requests"] == 0
+
+
+def test_v04_form20former_v2_and_domain_laws():
+    import numpy as np
+
+    from india_boothresults import grid_extractor, knowledge_base, pollsheet_former
+
+    # 1. Single-thread BLAS pin helper executes cleanly without error
+    pollsheet_former._pin_single_thread_blas_for_numpy()
+
+    # 2. Domain laws: duplicate Total & leading extra-meta stripping (numeric_cells_changed=0)
+    rows = [
+        ["Sr.No.", "Table No.", "Polling Station", "CAND A", "CAND B", "Total", "Total", "Rejected", "NOTA", "Total", "MAX-1"],
+        ["1", "1", "1", "100", "200", "300", "300", "0", "2", "302", "200"],
+        ["2", "1", "2", "150", "50", "200", "200", "0", "1", "201", "150"],
+        ["3", "1", "3", "120", "180", "300", "300", "0", "3", "303", "180"],
+        ["4", "1", "4", "90", "110", "200", "200", "0", "0", "200", "110"],
+    ]
+    cleaned, meta = knowledge_base.strip_preamble_and_dummy_columns(rows)
+    assert meta["numeric_cells_changed"] == 0
+    assert len(cleaned[0]) < len(rows[0])
+
+    # 3. Form20AxialFormer feature extraction & conformal nonconformity score
+    feats = pollsheet_former.extract_2d_cell_features(cleaned)
+    assert feats.ndim == 3
+    assert feats.shape[2] == pollsheet_former.CELL_INPUT_DIM
+    assert np.isfinite(feats).all()
+    assert pollsheet_former.compute_nonconformity_score(0.98, 1.0, 0.02) <= 0.05
+    assert pollsheet_former.compute_nonconformity_score(0.99, 0.5, 0.01) >= 0.5
+
+    # 4. Deterministic visual blankness detector (blank white patch -> visual_blank=True)
+    white = np.full((60, 120), 255, dtype=np.uint8)
+    blank_info = grid_extractor.compute_cell_blankness(white, (0, 0, 120, 60))
+    assert blank_info["visual_blank"] is True
+    assert blank_info["ink_ratio"] == 0.0
+

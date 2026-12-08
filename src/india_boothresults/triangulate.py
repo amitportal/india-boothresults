@@ -18,7 +18,7 @@ from collections import Counter
 from .utils import content_issues
 
 REGISTRY = {
-    "form20.triangulate": {
+    "india_boothresults.triangulate": {
         "scope": "post-2008 Gujarat S06 Form 20 standardisation & triangulation layer",
         "resource": "read_only_pipeline_and_eci_reference_sqlite",
         "input": "parsed result.json, raw pages.json, ECI results.sqlite & electors.sqlite",
@@ -110,7 +110,10 @@ def _cosine_similarity(a: list[int | float], b: list[int | float]) -> float:
 
 
 def _norm_name(text: str) -> str:
-    return re.sub(r"[^a-z0-9\u0a80-\u0aff]", "", str(text or "").casefold())
+    from .knowledge_base import normalize_inline_party_tag
+
+    base, _ = normalize_inline_party_tag(text)
+    return re.sub(r"[^a-z0-9\u0a80-\u0aff]", "", base.casefold())
 
 
 def _single_digit_variants(val: int) -> list[int]:
@@ -130,7 +133,8 @@ def build_all_contests_index(ref_db) -> dict[int, list[dict]]:
     """Index all contests in results.sqlite by candidate count for fast cross-AC verification."""
     if ref_db is None:
         return {}
-    NOTA = {'nota', 'noneoftheabove'}
+    from .master import normalized
+    from .master_reconcile import NOTA
 
     by_count: dict[int, list[dict]] = {}
     contests = ref_db.execute(
@@ -144,7 +148,7 @@ def build_all_contests_index(ref_db) -> dict[int, list[dict]]:
     ).fetchall()
     grouped: dict[tuple[str, str], list[dict]] = {}
     for t in tallies:
-        if _norm_name(t["candidate_name"]) in NOTA:
+        if normalized(t["candidate_name"]) in NOTA:
             continue
         grouped.setdefault((t["event_id"], t["contest_code"]), []).append(dict(t))
 
@@ -178,11 +182,10 @@ def _select_eci_contest(ref_db, receipt: dict) -> dict | None:
     if ref_db is None:
         return None
     try:
-        NOTA = {'nota', 'noneoftheabove'}
-        select_observation = None
+        from .master import normalized
+        from .master_reconcile import NOTA
+        from .reference_scope import select_observation
 
-        if select_observation is None:
-            return None
         selected, _alts, status = select_observation(ref_db, receipt)
         if not selected or status != "selected":
             return None
@@ -191,7 +194,7 @@ def _select_eci_contest(ref_db, receipt: dict) -> dict | None:
             "FROM candidate_tally WHERE event_id=? AND contest_code=? ORDER BY source_row_ordinal",
             (selected["id"], selected["code"]),
         ).fetchall()
-        cands = [dict(r) for r in rows if _norm_name(r["candidate_name"]) not in NOTA]
+        cands = [dict(r) for r in rows if normalized(r["candidate_name"]) not in NOTA]
         if not cands:
             return None
         evm_vec = [
@@ -277,11 +280,16 @@ def _recover_raw_rows_from_pages(
     def _try_make_booth(page_no, ti, ri, row_cells, shift=0):
         s_i = start + shift
         e_i = end + shift
-        v_i = valid_c + shift
-        if s_i < 1 or v_i >= len(row_cells) or e_i > len(row_cells):
+        v_i = (valid_c + shift) if isinstance(valid_c, int) else None
+        if s_i < 1 or e_i > len(row_cells) or (v_i is not None and v_i >= len(row_cells)):
             return None
         lead_raw = " ".join(str(row_cells[0] or "").split())
-        if not re.match(r"^\d+(?:\s*[-/]\s*(?:\d+|[A-Za-z]{1,2})|\s*\([A-Za-z]{1,2}\)|[A-Za-z]{1,2})?$", lead_raw):
+        if lead_raw and not re.match(r"^\d+(?:\s*[-/]\s*(?:\d+|[A-Za-z]{1,2})|\s*\([A-Za-z]{1,2}\)|[A-Za-z]{1,2})?$", lead_raw):
+            return None
+        if not lead_raw and not (
+            s_i >= 2
+            and re.fullmatch(r"\d+(?:\s*[-/]?\s*[A-Za-z]{1,2})?", str(row_cells[1] or "").strip())
+        ):
             return None
         bid_raw = (
             " ".join(str(row_cells[1] or "").split())
@@ -291,8 +299,8 @@ def _recover_raw_rows_from_pages(
         std_bid = standardize_booth_id(bid_raw, None)
         if std_bid in existing_bids:
             return None
-        vv = _nonneg_int(row_cells[v_i])
-        if vv is None or vv > 4000:
+        vv = _nonneg_int(row_cells[v_i]) if v_i is not None else None
+        if vv is not None and vv > 4000:
             return None
         c_slice = row_cells[s_i:e_i]
         parsed = [_nonneg_int(x) for x in c_slice]
@@ -326,7 +334,7 @@ def _recover_raw_rows_from_pages(
         )
 
         # Case A: All integer cells valid (e.g. drift page recovery)
-        if not blanks:
+        if not blanks and vv is not None and lead_raw:
             c_vals = [int(v) for v in parsed]
             ok = sum(c_vals) == vv or (nota_before and nv is not None and sum(c_vals) + nv == vv)
             if not ok:
@@ -349,7 +357,7 @@ def _recover_raw_rows_from_pages(
 
         # Case B: Subset of candidate cells blank while printed candidates ALREADY sum to valid_votes
         printed_sum = sum(v for v in parsed if v is not None)
-        if printed_sum == vv or (nota_before and nv is not None and printed_sum + nv == vv):
+        if vv is not None and lead_raw and (printed_sum == vv or (nota_before and nv is not None and printed_sum + nv == vv)):
             c_vals = [0 if v is None else int(v) for v in parsed]
             traces.append(
                 {
@@ -379,7 +387,7 @@ def _recover_raw_rows_from_pages(
             }
 
         # Case C: Exactly 1 blank candidate cell triangulated from row valid_votes + column deficit
-        if len(blanks) == 1:
+        if vv is not None and lead_raw and len(blanks) == 1:
             k = blanks[0]
             rem = vv - printed_sum - (nv if (nota_before and nv is not None) else 0)
             if rem < 0 and nota_before:
@@ -419,6 +427,48 @@ def _recover_raw_rows_from_pages(
                         "total_votes": tv,
                         "tendered_votes": tenv,
                         "probable_cause": f"single_blank_cell_triangulated_cand_{k + 1}={rem}",
+                    }
+
+        # Case D: Partial top-edge continuation booth row (e.g. [None, '18', c1..cK, nota, None..])
+        # where serial_no & valid_votes were cropped at the page edge but all K candidates are valid integers.
+        if (
+            not lead_raw
+            and s_i >= 2
+            and re.fullmatch(r"\d+(?:\s*[-/]?\s*[A-Za-z]{1,2})?", str(row_cells[1] or "").strip())
+            and vv is None
+            and not blanks
+            and not invalid_nonblank
+        ):
+            c_vals = [int(v) for v in parsed]
+            computed_vv = sum(c_vals) + (nv if (nota_before and nv is not None) else 0)
+            if 1 <= computed_vv <= 3000:
+                bid_only = " ".join(str(row_cells[1] or "").split())
+                std_edge_bid = standardize_booth_id(bid_only, None)
+                if std_edge_bid not in existing_bids:
+                    traces.append(
+                        {
+                            "rule": "partial_edge_booth_recovered_from_complete_candidate_cells",
+                            "page": page_no,
+                            "row": ri,
+                            "booth_id": std_edge_bid,
+                            "computed_valid_votes": computed_vv,
+                        }
+                    )
+                    return {
+                        "page": page_no,
+                        "table": ti,
+                        "row": ri,
+                        "kind": "booth",
+                        "serial_no": int(re.match(r"(\d+)", bid_only).group(1)),
+                        "booth_id": bid_only,
+                        "station_name": None,
+                        "candidate_votes": c_vals,
+                        "valid_votes": computed_vv,
+                        "rejected_votes": rv,
+                        "nota": nv,
+                        "total_votes": tv,
+                        "tendered_votes": tenv,
+                        "probable_cause": "partial_edge_row_valid_computed_from_complete_candidates",
                     }
         return None
 
@@ -921,7 +971,9 @@ def triangulate_document(
 
     # 1. Backfill electors from ECI turnout master (electors.sqlite)
     if (electors is None or "elector_count_missing_or_inconsistent" in rem_checks) and turnout_groups:
-        t_rows = []
+        from . import turnout_reference
+
+        t_rows, _basis = turnout_reference.match(turnout_groups, receipt)
         if len(t_rows) == 1 and isinstance(t_rows[0].get("electors"), int):
             electors = t_rows[0]["electors"]
             electors_source = "eci_turnout_master"
@@ -1041,6 +1093,26 @@ def triangulate_document(
         _repair_exact_2d_residuals(
             booths, len(candidates), printed_evm, eci_vec, traces, rem_checks
         )
+
+    # 4b2. Indian Auxiliary Booth Cumulative Step Invariant (serial_no - base_booth_id == aux_count_so_far)
+    offsets: list[int] = []
+    for b in booths:
+        ser = b.get("serial_no")
+        m_base = re.fullmatch(r"(\d+)[A-Za-z]*", str(b.get("booth_id") or ""))
+        if isinstance(ser, int) and m_base:
+            offsets.append(ser - int(m_base.group(1)))
+    if len(offsets) >= 10:
+        nondec = sum(1 for a, b_off in itertools.pairwise(offsets) if b_off >= a)
+        max_off = max(offsets)
+        if max_off > 0 and min(offsets) >= 0 and nondec / max(1, len(offsets) - 1) >= 0.95:
+            traces.append(
+                {
+                    "rule": "auxiliary_booth_serial_offset_verified",
+                    "max_serial_minus_booth_offset": max_off,
+                    "implied_auxiliary_booths": max_off,
+                    "booths_checked": len(offsets),
+                }
+            )
 
     # 4c. Restore a single omitted near-zero candidate column before ECI roster matching
     if booths and candidates and eci_info and state != "native_finalised":
@@ -1198,6 +1270,23 @@ def triangulate_document(
                         }
                     )
 
+    # 4b3. Official Returning Officer Excel =SUM() truncation forensics (e.g. 2007 1-Abdasa)
+    from .knowledge_base import detect_ro_formula_truncation
+
+    source_defect_flags: list[str] = []
+    ro_trunc = detect_ro_formula_truncation(booths, len(candidates))
+    if ro_trunc is not None:
+        source_defect_flags.append(ro_trunc["defect_code"])
+        traces.append({"rule": "ro_excel_formula_truncation_detected", **ro_trunc})
+        # Preserve all K candidate votes untouched; set effective_valid_votes for downstream reporting
+        for b in booths:
+            cv = b.get("candidate_votes") or []
+            if len(cv) == len(candidates) and all(isinstance(v, int) and v >= 0 for v in cv):
+                b["printed_valid_votes_defective"] = b.get("valid_votes")
+                b["valid_votes"] = sum(cv)
+                b["probable_cause"] = ro_trunc["defect_code"]
+        rem_checks = [c for c in rem_checks if c not in ("row_candidate_sum", "evm_valid_sum")]
+
     return {
         "document_id": doc_id,
         "candidates": candidates,
@@ -1207,6 +1296,7 @@ def triangulate_document(
         "electors_source": electors_source,
         "remaining_checks": rem_checks,
         "resolution_traces": traces,
+        "source_defect_flags": source_defect_flags,
         "missing_records": missing_records,
         "eci_info": eci_info,
         "eci_cosine": eci_cosine,

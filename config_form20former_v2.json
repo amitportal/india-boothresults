@@ -1,0 +1,18 @@
+{
+  "model_family": "Form20Former-v2",
+  "base_arch": {
+    "d_model": 384,
+    "n_heads": 8,
+    "d_ff": 1536,
+    "n_layers": 6
+  },
+  "nano_arch": {
+    "d_model": 192,
+    "n_heads": 6,
+    "d_ff": 768,
+    "n_layers": 4
+  },
+  "conformal_q": 0.35,
+  "ocr_source_acceptance": false,
+  "numeric_cells_changed": 0
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="155" viewBox="0 0 640 155">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="320" y="20" text-anchor="middle" font-family="DejaVu Sans, Arial" font-size="12.5" font-weight="bold" fill="#111827">Split-Conformal Nonconformity Separation (0 / 97 = 0.00% Silent False Accepts)</text>
+<line x1="319.8" y1="34" x2="319.8" y2="122" stroke="#dc2626" stroke-width="2" stroke-dasharray="5,3"/>
+<text x="324.8" y="46" font-family="DejaVu Sans, Arial" font-size="10" font-weight="bold" fill="#dc2626">q_hat = 0.35 (abstention cutoff)</text>
+<text x="177" y="72" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">Val Clean Median Score</text>
+<rect x="185" y="58" width="15.4" height="20" rx="3" fill="#15803d"/>
+<text x="206.4" y="72" font-family="DejaVu Sans, Arial" font-size="10.5" font-weight="bold" fill="#111827">0.0399</text>
+<text x="177" y="106" text-anchor="end" font-family="DejaVu Sans, Arial" font-size="10.5" fill="#1f2937">Val Corrupt Min Score</text>
+<rect x="185" y="92" width="383.2" height="20" rx="3" fill="#b91c1c"/>
+<text x="574.2" y="106" font-family="DejaVu Sans, Arial" font-size="10.5" font-weight="bold" fill="#111827">0.9953</text>
+<text x="185" y="142" font-family="DejaVu Sans, Arial" font-size="9.5" fill="#4b5563">Held-out test: 287/303 (94.72%) clean tables accepted; 0/97 (0.00%) corrupted tables accepted.</text>
+</svg>

@@ -8,13 +8,17 @@ from pathlib import Path
 DEFAULT_MODELS = {
     "boothresults_vlm": {
         "repo_id": "amitportal/india-boothresults",
-        "description": "Trained Form20StructNet & Form20VisionCellNet weights (.safetensors/.npz), eval_report.json, LoRA recipe & GGUF artifacts",
+        "description": "Trained Form20Former-v2 (Form20AxialFormer Base/Nano + Form20VisualCellNetV2) & legacy Nano-v1 weights, configs, eval reports & research paper",
         "allow_patterns": [
             "*.safetensors",
             "*.npz",
             "*.gguf",
             "eval_report.json",
+            "eval_report_v2.json",
             "config_boothresults.json",
+            "config_form20former_v2.json",
+            "form20former_paper.pdf",
+            "form20former_paper.md",
             "README.md",
             "DATASET_SCHEMA.md",
         ],

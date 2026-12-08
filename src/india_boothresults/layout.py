@@ -57,7 +57,12 @@ def _normalize_header_cell(value):
         return "No. Of Rejected Votes"
     if "tender" in text and "vote" in text:
         return "No. Of Tendered Votes"
-    if re.search(r"\bnota\b", " ".join(str(value or "").split()).lower()) or "noneoftheabove" in text:
+    if (
+        re.search(r"\bnota\b", " ".join(str(value or "").split()).lower())
+        or "noneoftheabove" in text
+        or "noneoftheavove" in text
+        or "noneoftheabvoe" in text
+    ):
         return "NOTA"
     if text == "totalvotes":
         return "Total"
@@ -218,8 +223,6 @@ def _realign_shifted_header(rows):
     width = len(rows[0])
     if width < 6 or not all(len(r) == width for r in rows):
         return None
-    if classify(rows[:4])["layout"] != "unclassified":
-        return None
 
     one_row_hdr = _looks_like_data_row(rows[1]) and not _is_column_number_guide_row(rows[1])
     hdr_slice = rows[:1] if one_row_hdr else rows[:2]
@@ -233,14 +236,24 @@ def _realign_shifted_header(rows):
         return None
 
     eff_width = width
-    non_guide_body = [r for r in raw_body if not _is_column_number_guide_row(r)]
     while (
         eff_width > 5
-        and non_guide_body
-        and sum(1 for r in non_guide_body if str(r[eff_width - 1] or "").strip())
-        <= max(0, int(len(non_guide_body) * 0.05))
+        and sum(1 for r in drows if str(r[eff_width - 1] or "").strip())
+        <= max(0, int(len(drows) * 0.10))
     ):
         eff_width -= 1
+
+    cur_cls = classify(rows[:4])
+    if cur_cls["layout"] != "unclassified":
+        vv_col = (cur_cls.get("column_map") or {}).get("valid_votes")
+        vv_present = (
+            sum(1 for r in drows if vv_col is not None and vv_col < len(r) and _nonneg_int(r[vv_col]) is not None)
+            if isinstance(vv_col, int)
+            else 0
+        )
+        # Only skip realignment if the current header's valid_votes column actually has numeric data!
+        if vv_present >= max(2, int(len(drows) * 0.20)):
+            return None
 
     header_blob = " ".join(str(c or "") for r in hdr_slice for c in r)
     has_nota_hint = _is_nota(header_blob)
@@ -596,6 +609,36 @@ def canonical_tables(pages):
     for page in pages:
         for index, table in enumerate(page["tables"]):
             rows = table["rows"]
+            if rows and len(rows) >= 2 and rows[0]:
+                # Strip boxed metadata preambles (2002/2007/2017/2019), empty col-0 margins, and 2002 'D'..'H' blank placeholders
+                from .knowledge_base import strip_preamble_and_dummy_columns
+
+                kb_rows, kb_meta = strip_preamble_and_dummy_columns(rows)
+                if (
+                    kb_meta["preamble_rows_stripped"] > 0
+                    or kb_meta["empty_lead_cols_stripped"] > 0
+                    or kb_meta["dummy_placeholder_cols_stripped"]
+                    or kb_meta.get("extra_meta_cols_stripped")
+                    or kb_meta.get("duplicate_total_col_stripped") is not None
+                ):
+                    table["rows"] = rows = kb_rows
+                    if kb_meta["preamble_rows_stripped"] > 0 and table.get("row_bboxes"):
+                        table["row_bboxes"] = table["row_bboxes"][kb_meta["preamble_rows_stripped"] :]
+                    extra_txt_bits = []
+                    if kb_meta["extracted_electors"] and str(kb_meta["extracted_electors"]) not in (page.get("text") or ""):
+                        extra_txt_bits.append(f"Total No. of Electors in Assembly Constituency : {kb_meta['extracted_electors']}")
+                    if kb_meta["extracted_ac_hint"] and kb_meta["extracted_ac_hint"] not in (page.get("text") or ""):
+                        extra_txt_bits.append(f"Name of Assembly Constituency : {kb_meta['extracted_ac_hint']}")
+                    if extra_txt_bits:
+                        page["text"] = (page.get("text") or "") + "\n" + "\n".join(extra_txt_bits)
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": "knowledge_base_preamble_and_dummy_columns_cleaned",
+                            "page": page["page"],
+                            "table": index,
+                            **kb_meta,
+                        }
+                    )
             if rows:
                 rows, ds_changed = _dedup_double_struck_rows(rows)
                 if ds_changed:
@@ -690,6 +733,31 @@ def canonical_tables(pages):
                             "numeric_cells_changed": 0,
                         }
                     )
+                    continue
+                from .neural_models import infer_header_with_struct_net
+                from .pollsheet_former import infer_table_with_pollsheet_former
+
+                neural_rows = infer_table_with_pollsheet_former(trimmed)
+                neural_tag = "pollsheet_former_2d_table_inferred"
+                if neural_rows is None:
+                    neural_rows = infer_header_with_struct_net(trimmed)
+                    neural_tag = "neural_struct_net_header_inferred"
+                if neural_rows is not None:
+                    extra_hdr = len(neural_rows) - len(trimmed)
+                    table["rows"] = rows = neural_rows
+                    if table.get("row_bboxes"):
+                        rb = table["row_bboxes"][lead_trim:]
+                        if extra_hdr > 0 and rb:
+                            rb = [rb[0]] * extra_hdr + rb
+                        table["row_bboxes"] = rb
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": neural_tag,
+                            "page": page["page"],
+                            "table": index,
+                            "numeric_cells_changed": 0,
+                        }
+                    )
                 continue
             if offset:
                 # Leading empty or title banner rows contain no booth observations.
@@ -763,11 +831,62 @@ def canonical_tables(pages):
                     }
                 )
             else:
-                from .layout_classification import classify as _classify_after
+                from .layout_classification import (
+                    _looks_like_data_row as _looks_like_data_after,
+                )
+                from .layout_classification import (
+                    classify as _classify_after,
+                )
                 from .neural_models import infer_header_with_struct_net
+                from .pollsheet_former import infer_table_with_pollsheet_former
 
-                if _classify_after(rows[:4])["layout"] == "unclassified":
-                    neural_rows = infer_header_with_struct_net(rows)
+                cls_after = _classify_after(rows[:4])
+                need_neural = cls_after["layout"] == "unclassified"
+                if not need_neural and len(rows) >= 5:
+                    cm_a = cls_after.get("column_map") or {}
+                    vv_c = cm_a.get("valid_votes")
+                    st_c = cm_a.get("candidate_start")
+                    en_c = cm_a.get("candidate_end_exclusive")
+                    nota_c = cm_a.get("nota")
+                    if isinstance(vv_c, int) and isinstance(st_c, int) and isinstance(en_c, int):
+                        sample_body = [r for r in rows[2:18] if _looks_like_data_after(r)]
+                        if len(sample_body) >= 3:
+                            valid_sum_hits = 0
+                            for r in sample_body:
+                                vv_i = _nonneg_int(r[vv_c]) if vv_c < len(r) else None
+                                if vv_i is None:
+                                    continue
+                                c_list = []
+                                for ci in range(st_c, en_c):
+                                    raw_c = str(r[ci] or "").strip() if ci < len(r) else ""
+                                    if raw_c in ("-", "--", "—"):
+                                        c_list.append(0)
+                                    else:
+                                        c_list.append(_nonneg_int(raw_c))
+                                if all(v is not None for v in c_list):
+                                    nv_i = _nonneg_int(r[nota_c]) if isinstance(nota_c, int) and nota_c < len(r) else None
+                                    if sum(c_list) == vv_i or (nv_i is not None and sum(c_list) + nv_i == vv_i):
+                                        valid_sum_hits += 1
+                            if valid_sum_hits == 0:
+                                need_neural = True
+                if need_neural:
+                    # Also try trimming trailing 100%-empty data columns (e.g. Viramgam 2024 / Dhari 2012)
+                    work_for_neural = rows
+                    if len(rows) >= 5 and rows[0]:
+                        body_chk = [r for r in rows[2:] if _looks_like_data_after(r)]
+                        if len(body_chk) >= 3:
+                            trim_w = len(rows[0])
+                            while trim_w > 5 and all(not str(r[trim_w - 1] or "").strip() for r in body_chk):
+                                trim_w -= 1
+                            if trim_w < len(rows[0]):
+                                work_for_neural = [r[:trim_w] for r in rows]
+                    neural_rows = infer_table_with_pollsheet_former(work_for_neural)
+                    neural_tag = "pollsheet_former_2d_table_inferred"
+                    if neural_rows is None and work_for_neural is not rows:
+                        neural_rows = infer_table_with_pollsheet_former(rows)
+                    if neural_rows is None:
+                        neural_rows = infer_header_with_struct_net(work_for_neural)
+                        neural_tag = "neural_struct_net_header_inferred"
                     if neural_rows is not None:
                         extra_hdr = len(neural_rows) - len(rows)
                         table["rows"] = rows = neural_rows
@@ -775,13 +894,373 @@ def canonical_tables(pages):
                             table["row_bboxes"] = [table["row_bboxes"][0]] * extra_hdr + table["row_bboxes"]
                         page.setdefault("extraction_notes", []).append(
                             {
-                                "check": "neural_struct_net_header_inferred",
+                                "check": neural_tag,
                                 "page": page["page"],
                                 "table": index,
                                 "numeric_cells_changed": 0,
                             }
                         )
+
+    # Attach donor Page-1 canonical header onto headerless continuation pages (p >= 2)
+    # whose width matches the donor and whose top rows contain valid booth data (even if row 0 is a partial edge row).
+    from .layout_classification import (
+        _is_column_number_guide_row as _is_guide_cont,
+    )
+    from .layout_classification import (
+        _looks_like_data_row as _is_data_cont,
+    )
+    from .layout_classification import (
+        classify as _classify_cont,
+    )
+
+    donor_by_width: dict[int, tuple[int, list[list]]] = {}
+    for page in pages:
+        for table in page.get("tables") or []:
+            t_rows = table.get("rows") or []
+            if len(t_rows) < 2 or not t_rows[0]:
+                continue
+            w = len(t_rows[0])
+            if w in donor_by_width:
+                continue
+            cls_d = _classify_cont(t_rows[:4])
+            if cls_d["layout"] != "unclassified":
+                h_cnt = int(cls_d.get("header_rows") or 2)
+                if h_cnt <= len(t_rows):
+                    donor_by_width[w] = (page["page"], deepcopy(t_rows[:h_cnt]))
+
+    if donor_by_width:
+        for page in pages:
+            if page.get("page", 1) < 2:
+                continue
+            for ti, table in enumerate(page.get("tables") or []):
+                t_rows = table.get("rows") or []
+                if len(t_rows) < 3 or not t_rows[0]:
+                    continue
+                w = len(t_rows[0])
+                if w not in donor_by_width or not all(len(r) == w for r in t_rows):
+                    continue
+                if _classify_cont(t_rows[:4])["layout"] != "unclassified":
+                    continue
+                data_hits = sum(
+                    1
+                    for r in t_rows[:6]
+                    if _is_data_cont(r) and not _is_guide_cont(r)
+                )
+                if data_hits >= 2:
+                    donor_page, donor_hdr = donor_by_width[w]
+                    table["rows"] = deepcopy(donor_hdr) + t_rows
+                    if table.get("row_bboxes"):
+                        table["row_bboxes"] = [table["row_bboxes"][0]] * len(donor_hdr) + table["row_bboxes"]
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": "headerless_continuation_attached_from_donor_page",
+                            "page": page["page"],
+                            "table": ti,
+                            "donor_page": donor_page,
+                            "numeric_cells_changed": 0,
+                        }
+                    )
+
+    _stitch_and_harmonize_multi_width_pages(pages)
+
+    # Unify OCR-jittered candidate header names across same-column_map pages of scanned/neural PDFs
+    # (never alters numeric vote cells; preserves original column order and column_map exactly).
+    donor_by_map: dict[tuple, tuple[int, list[str | None]]] = {}
+    for page in pages:
+        for table in page.get("tables") or []:
+            t_rows = table.get("rows") or []
+            if len(t_rows) < 4 or not t_rows[0]:
+                continue
+            is_scan_or_neural = table.get("extraction_method") in (
+                "form20former_printed_4way_grid_v2",
+                "form20former_visual_grid_v2",
+            ) or any(
+                n.get("check") in ("pollsheet_former_2d_table_inferred", "recovered_via_form20former_printed_4way_grid")
+                for n in (page.get("extraction_notes") or [])
+            )
+            if not is_scan_or_neural:
+                continue
+            cls_u = _classify_cont(t_rows[:4])
+            if cls_u["layout"] == "unclassified":
+                continue
+            cm_u = cls_u.get("column_map") or {}
+            st_u, en_u = cm_u.get("candidate_start"), cm_u.get("candidate_end_exclusive")
+            h_row_i = 0 if cls_u.get("header_rows") == 1 else 1
+            if not isinstance(st_u, int) or not isinstance(en_u, int) or h_row_i >= len(t_rows):
+                continue
+            map_key = (
+                len(t_rows[0]),
+                cls_u["layout"],
+                st_u,
+                en_u,
+                cm_u.get("valid_votes"),
+                cm_u.get("rejected_votes"),
+                cm_u.get("nota"),
+                cm_u.get("total_votes"),
+                cm_u.get("tendered_votes"),
+            )
+            cand_slice = [str(x or "").strip() or f"Candidate {k + 1}" for k, x in enumerate(t_rows[h_row_i][st_u:en_u])]
+            if map_key not in donor_by_map:
+                donor_by_map[map_key] = (page.get("page", 1), cand_slice)
+            else:
+                donor_p, donor_cands = donor_by_map[map_key]
+                if t_rows[h_row_i][st_u:en_u] != donor_cands:
+                    t_rows[h_row_i][st_u:en_u] = list(donor_cands)
+                    page.setdefault("extraction_notes", []).append(
+                        {
+                            "check": "scanned_same_column_map_header_unified",
+                            "page": page.get("page"),
+                            "donor_page": donor_p,
+                            "numeric_cells_changed": 0,
+                        }
+                    )
+
     return pages
+
+
+def _stitch_and_harmonize_multi_width_pages(pages: list[dict]) -> None:
+    """Whole-document cross-page stitcher for horizontal wide-ballot splits and +-1/+-2 width drift.
+
+    Strictly gated by horizontal booth-sum conservation with `numeric_cells_changed == 0`.
+    """
+    from collections import Counter
+
+    from .layout_classification import (
+        _is_column_number_guide_row as _is_guide_mw,
+    )
+    from .layout_classification import (
+        _looks_like_data_row as _is_data_mw,
+    )
+    from .layout_classification import (
+        classify as _classify_mw,
+    )
+    from .layout_classification import (
+        normalize_digits as _norm_dig_mw,
+    )
+
+    def _p_int(val):
+        s = " ".join(_norm_dig_mw(val).split())
+        if not s or not re.fullmatch(r"\d+(?:,\d{2,3})*", s):
+            return None
+        return int(s.replace(",", ""))
+
+    def _sum_pass_ratio(t_rows: list[list], cls_obj: dict) -> tuple[int, int]:
+        cm = cls_obj.get("column_map") or {}
+        st, end = cm.get("candidate_start"), cm.get("candidate_end_exclusive")
+        vv_c, tot_c, nota_c, rej_c = (
+            cm.get("valid_votes"),
+            cm.get("total_votes"),
+            cm.get("nota"),
+            cm.get("rejected_votes"),
+        )
+        if st is None or end is None:
+            return 0, 0
+        h_cnt = int(cls_obj.get("header_rows") or 2)
+        drows = [r for r in t_rows[h_cnt:] if _is_data_mw(r) and not _is_guide_mw(r)][:25]
+        passed = 0
+        for r in drows:
+            cvals = [_p_int(r[c]) for c in range(st, end)]
+            if any(v is None for v in cvals):
+                continue
+            csum = sum(cvals)
+            nv = _p_int(r[nota_c]) if nota_c is not None and nota_c < len(r) else None
+            rv = _p_int(r[rej_c]) if rej_c is not None and rej_c < len(r) else None
+            if vv_c is not None and vv_c < len(r):
+                vv = _p_int(r[vv_c])
+                if vv is not None and (csum == vv or (nv is not None and csum + nv == vv)):
+                    passed += 1
+            elif tot_c is not None and tot_c < len(r):
+                tv = _p_int(r[tot_c])
+                if tv is not None and (csum + (nv or 0) + (rv or 0) == tv):
+                    passed += 1
+        return passed, len(drows)
+
+    def _is_split_half_row(r: list) -> bool:
+        if len(r) < 3:
+            return False
+        lead = " ".join(_norm_dig_mw(r[0]).split())
+        if not re.fullmatch(r"\d+(?:[-/]?[A-Za-z]{1,2}|\([A-Za-z]{1,2}\))?", lead):
+            return False
+        nums = sum(1 for c in r[1:] if _p_int(c) is not None)
+        return nums >= max(2, len(r) // 2)
+
+    # 1. Cross-page horizontal wide-ballot split stitching
+    p_idx = 0
+    while p_idx + 1 < len(pages):
+        p1, p2 = pages[p_idx], pages[p_idx + 1]
+        t1s, t2s = p1.get("tables") or [], p2.get("tables") or []
+        if len(t1s) == 1 and len(t2s) == 1:
+            r1 = t1s[0].get("rows") or []
+            r2 = t2s[0].get("rows") or []
+            if len(r1) >= 7 and len(r2) >= 7 and r1[0] and r2[0]:
+                c1 = _classify_mw(r1[:4])
+                c2 = _classify_mw(r2[:4])
+                ok2, tot2 = _sum_pass_ratio(r2, c2) if c2["layout"] != "unclassified" else (0, 0)
+                p2_incomplete = c2["layout"] == "unclassified" or (tot2 >= 3 and ok2 < tot2 * 0.50)
+                if c1["layout"] == "unclassified" and p2_incomplete:
+                    d1 = [r for r in r1[2:] if (_is_data_mw(r) or _is_split_half_row(r)) and not _is_guide_mw(r)]
+                    d2 = [r for r in r2[2:] if (_is_data_mw(r) or _is_split_half_row(r)) and not _is_guide_mw(r)]
+                    if len(d1) >= 5 and len(d1) == len(d2) and len(r1) == len(r2):
+                        s1 = [" ".join(_norm_dig_mw(r[0]).split()) for r in d1]
+                        s2 = [" ".join(_norm_dig_mw(r[0]).split()) for r in d2]
+                        if s1 == s2 and len(set(s1)) >= 5:
+                            for lead2 in (1, 2):
+                                if lead2 >= len(r2[0]) - 2:
+                                    continue
+                                stitched = [list(a) + list(b[lead2:]) for a, b in zip(r1, r2)]
+                                cs = _classify_mw(stitched[:4])
+                                if cs["layout"] != "unclassified":
+                                    ok, tot = _sum_pass_ratio(stitched, cs)
+                                    if tot >= 5 and ok >= int(tot * 0.80):
+                                        t1s[0]["rows"] = stitched
+                                        p2["tables"] = []
+                                        p1.setdefault("extraction_notes", []).append(
+                                            {
+                                                "check": "horizontal_wide_ballot_pages_stitched",
+                                                "page": p1.get("page"),
+                                                "companion_page": p2.get("page"),
+                                                "numeric_cells_changed": 0,
+                                            }
+                                        )
+                                        p2.setdefault("extraction_notes", []).append(
+                                            {
+                                                "check": "stitched_horizontal_companion",
+                                                "page": p2.get("page"),
+                                                "into_page": p1.get("page"),
+                                            }
+                                        )
+                                        p_idx += 1
+                                        break
+        p_idx += 1
+
+    # 2. Cross-page +-1/+-2 width drift harmonization against verified modal donor width W*
+    donor_counts: Counter[int] = Counter()
+    donor_info: dict[int, tuple[int, list[list], dict]] = {}
+    for page in pages:
+        for table in page.get("tables") or []:
+            t_rows = table.get("rows") or []
+            if len(t_rows) < 4 or not t_rows[0]:
+                continue
+            w = len(t_rows[0])
+            cls_d = _classify_mw(t_rows[:4])
+            if cls_d["layout"] != "unclassified":
+                ok, tot = _sum_pass_ratio(t_rows, cls_d)
+                if tot >= 3 and ok >= max(3, int(tot * 0.65)):
+                    donor_counts[w] += 1
+                    if w not in donor_info:
+                        h_cnt = int(cls_d.get("header_rows") or 2)
+                        donor_info[w] = (page.get("page", 1), deepcopy(t_rows[:h_cnt]), cls_d)
+
+    if not donor_counts:
+        return
+    modal_w = donor_counts.most_common(1)[0][0]
+    donor_page, donor_hdr, donor_cls = donor_info[modal_w]
+    donor_cm = donor_cls["column_map"]
+
+    for page in pages:
+        for ti, table in enumerate(page.get("tables") or []):
+            t_rows = table.get("rows") or []
+            if len(t_rows) < 4 or not t_rows[0]:
+                continue
+            w = len(t_rows[0])
+            if w == modal_w or abs(w - modal_w) > 2 or not all(len(r) == w for r in t_rows):
+                continue
+            cur_cls = _classify_mw(t_rows[:4])
+            if cur_cls["layout"] != "unclassified":
+                ok_cur, tot_cur = _sum_pass_ratio(t_rows, cur_cls)
+                if tot_cur >= 3 and ok_cur >= max(3, int(tot_cur * 0.70)):
+                    continue
+
+            first_d = next((i for i, r in enumerate(t_rows[:6]) if _is_data_mw(r) and not _is_guide_mw(r)), None)
+            if first_d is None:
+                continue
+            body = t_rows[first_d:]
+            if len(body) < 3:
+                continue
+
+            repaired: list[list] | None = None
+            reason = ""
+            if w > modal_w:
+                diff = w - modal_w
+                drop_cands: list[int] = []
+                for c in range(w):
+                    non_emp = sum(1 for r in body[:25] if str(r[c] or "").strip())
+                    if non_emp <= max(0, int(min(25, len(body)) * 0.10)):
+                        drop_cands.append(c)
+                if (
+                    w >= 2
+                    and all(
+                        str(r[0] or "").strip() == str(r[1] or "").strip()
+                        for r in body[:10]
+                        if str(r[0] or "").strip()
+                    )
+                    and 0 not in drop_cands
+                ):
+                    drop_cands.append(0)
+                if diff == 1:
+                    trials = [(c,) for c in drop_cands]
+                else:
+                    trials = [
+                        (drop_cands[i], drop_cands[j])
+                        for i in range(len(drop_cands))
+                        for j in range(i + 1, len(drop_cands))
+                    ][:20]
+                for drop_cols in trials:
+                    dset = set(drop_cols)
+                    cand_body = [[v for i, v in enumerate(r) if i not in dset] for r in body]
+                    cand_tbl = deepcopy(donor_hdr) + cand_body
+                    ok, tot = _sum_pass_ratio(cand_tbl, donor_cls)
+                    if tot >= 3 and ok >= max(3, int(tot * 0.70)):
+                        repaired = cand_tbl
+                        reason = f"dropped_padding_or_dup_cols_{list(drop_cols)}"
+                        break
+            elif w < modal_w:
+                diff = modal_w - w
+                aux_positions = [
+                    c for c in (donor_cm.get("tendered_votes"), donor_cm.get("rejected_votes")) if isinstance(c, int)
+                ]
+                if diff == 1:
+                    trials_ins = [(pos,) for pos in sorted(set(aux_positions + [modal_w - 1]))]
+                else:
+                    trials_ins = [tuple(sorted(aux_positions))] if len(set(aux_positions)) == 2 else []
+                for ins_cols in trials_ins:
+                    cand_body = []
+                    for r in body:
+                        nr = list(r)
+                        for pos in sorted(ins_cols):
+                            if pos <= len(nr):
+                                nr.insert(pos, None)
+                            else:
+                                nr.append(None)
+                        if len(nr) == modal_w:
+                            cand_body.append(nr)
+                    if len(cand_body) != len(body):
+                        continue
+                    cand_tbl = deepcopy(donor_hdr) + cand_body
+                    ok, tot = _sum_pass_ratio(cand_tbl, donor_cls)
+                    if tot >= 3 and ok >= max(3, int(tot * 0.70)):
+                        repaired = cand_tbl
+                        reason = f"inserted_null_omitted_aux_cols_{list(ins_cols)}"
+                        break
+
+            if repaired is not None:
+                table["rows"] = repaired
+                if table.get("row_bboxes"):
+                    rb = table["row_bboxes"][first_d:]
+                    if rb:
+                        table["row_bboxes"] = [rb[0]] * len(donor_hdr) + rb
+                page.setdefault("extraction_notes", []).append(
+                    {
+                        "check": "cross_page_width_drift_harmonized",
+                        "page": page.get("page"),
+                        "table": ti,
+                        "donor_page": donor_page,
+                        "from_width": w,
+                        "to_width": modal_w,
+                        "reason": reason,
+                        "numeric_cells_changed": 0,
+                    }
+                )
 
 
 def signature_only_page(text, has_table, image_area):

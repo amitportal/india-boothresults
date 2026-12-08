@@ -1,0 +1,116 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{microtype}
+
+\newtheorem{proposition}{Proposition}
+
+\title{\textbf{Form20Former: Zero-Hallucination Conservation-Constrained Multimodal Extraction Across 24 Years of Indian Booth-Level Election Returns}}
+\author{Amit Kumar \and Open-Source Contributors (\texttt{amitportal/india-boothresults})}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Statutory Form~20 (\emph{Final Result Sheet}, Rule~56C(2)(C) of India's Conduct of Elections Rules, 1961) is the foundational polling-station-level vote ledger for Indian elections, yet official releases span 24~years of digital spreadsheets, borderless text PDFs, rotated printed scans, multilingual Indic headers, and occasional Returning Officer (RO) spreadsheet defects. Unconstrained Vision-Language Models (VLMs) risk hallucinating plausible digits or silently fabricating zeros in blank cells. We introduce \textbf{Form20Former} (\texttt{india-boothresults-v2}), a compact ($51.99$\,MB Base / $15.42$\,MB distilled pure-NumPy Nano FP16) conservation-constrained multimodal framework derived from an empirical audit of $6,238$ real Gujarat Form~20 pages ($2002$--$2026$) and $1,173,436$ polling stations across $11$ Indian states. Combining $13$ statutory domain laws across $10$ Indian scripts, a universal PDF-to-grid frontend (rotated coordinate-stream virtual grids plus a 4-way orientation-probed printed-table recognizer with deterministic blankness masking), a 2D Row+Column Axial Transformer (\texttt{Form20AxialFormer}), and a split-conformal all-row conservation abstention gate, our suite achieves $100.0\%/100.0\%$ blank-vs-printed precision/recall ($0$ blank-to-zero fabrications) and $95.53\%$ exact cell sequence accuracy on $4,050$ real PDF crops, $99.89\%/99.87\%$ column accuracy ($99.77\%$ blind zero-header) across Gujarat and $11$ states, and \textbf{$0/97$ ($0.00\%$) silent false accepts} on corrupted held-out tables at $94.72\%$ clean coverage. End-to-end across $1,868$ downloaded Gujarat PDFs ($2002$--$2026$), Form20Former reaches \textbf{1319/1330 (99.17\%, 99.32\% of valid same-AC PDFs)} post-2008 coverage ($336,814$ booths; $305,240$ exact row-sum verified; $3,625,379$ vote rows) and unlocks \textbf{439/538 (81.60\%)} era-isolated pre-2008 constituencies (76,481 booths; 97.23\% row-sum verified) while explicitly flagging official RO \texttt{=SUM()} truncation defects.
+\end{abstract}
+
+\section{Introduction}
+Polling-station-level election returns underpin empirical studies of turnout, representation, and redistricting \cite{eci_conduct_rules_1961,tcpd_lokdhaba_2020,susewind2014gis}. Despite widespread perceptions that archival Indian election sheets fail OCR due to handwriting, empirical inspection of $6,238$ historical Form~20 pages reveals that \emph{vote tables are overwhelmingly machine-printed or digitally generated}; handwritten entries are generally limited to signature blocks outside the data grid. Failures arise instead from rotated ($90^\circ/270^\circ/180^\circ$) printed scans, borderless vector-text tables, non-standard statutory column orderings, wide-ballot cross-page splits, and occasional official RO spreadsheet defects.
+
+We design \textbf{Form20Former} around four non-negotiable data-integrity invariants: (1)~blank cells remain \texttt{NULL} (never fabricated \texttt{0}), (2)~structural inference sets \texttt{numeric\_cells\_changed = 0}, (3)~all OCR/neural outputs enforce \texttt{ocr\_source\_acceptance = False} distinct from reconciled native facts, and (4)~pre-2008 and post-2008 delimitation eras are strictly isolated in separate databases.
+
+\section{Corpus \& Leak-Free Evaluation Protocol}
+We combine $1,868$ Gujarat Form~20 PDFs ($21,720$ pages across $30$ elections, $2002$--$2026$) with $1,173,436$ polling booths across $11$ Indian states (\texttt{PS\_data2009/2014/2019}) \cite{ps_data_india_2019}. All partitions use deterministic constituency hashing $\text{SHA-256}(\text{state}:\text{election}:\text{ac}) \bmod 100$ into $82\%/9\%/9\%$ train/val/test splits (zero cross-split constituency leakage): $45,000$ rotation-aligned real PDF cell crops ($489$ PDFs; $99.2\%$ upright ink alignment via \texttt{page.rotation\_matrix}) and $13,163$ 2D tables ($11,389$ train / $895$ val / $879$ test) spanning $10$ Indian scripts with controlled forensic corruption injection.
+
+\section{Methodology}
+\subsection{Universal PDF-to-Grid Frontend}
+Native vector PDFs pass through $13$ codified domain laws stripping boxed preambles, uncontested blank placeholder columns, redundant duplicate \texttt{Total} subtotals, left-side per-booth turnout metadata, and trailing derived columns (\texttt{MAX-1/MAX-2}) without altering vote cells. Borderless digital PDFs are recovered via rotated coordinate-stream virtual grids ($0^\circ/90^\circ/180^\circ/270^\circ$). Printed scans undergo a fast 4-way orientation probe scoring $\bar{c} \ln(1 + N_{\text{int}}) + \beta_{\text{guide/serial}}$ with \texttt{PP-OCRv5} \cite{paddleocr_vl_2025}, multi-threshold inset retries, and deterministic pixel-ink blankness guards.
+
+\subsection{2D Axial Transformer \& Visual Specialist}
+\texttt{Form20VisualCellNetV2} ($4.39$M params, $8.39$\,MB FP16) pairs a 5-stage Residual CNN with a 2-layer BiGRU-CTC head \cite{graves2006connectionist,shi2017crnn}, binary blankness head, and 4-way orientation head. \texttt{Form20AxialFormer-Base} ($22.85$M params, $43.60$\,MB FP16) applies $6$ layers of 2D Row+Column Axial Attention \cite{ho2019axial} over $256$-dim multi-script tabular features to jointly predict $15$ column roles, $10$ row roles, $6$ cell anomaly classes, and table cleanliness. Knowledge distillation \cite{hinton2015distilling} yields \texttt{Form20AxialFormer-Nano} ($3.99$M params, $7.03$\,MB compressed \texttt{.npz}) executing in pure NumPy CPU ($\sim 60$\,ms/table with single-thread BLAS pinning; zero PyTorch dependency).
+
+\subsection{Conservation-Gated Split-Conformal Abstention}
+Let $\hat{r}(T)$ denote predicted cleanliness, $\hat{a}(T)$ maximum cell anomaly probability, and $p(T)$ the fraction of polling stations satisfying exact integer horizontal conservation $\sum_k v_{b,k} = V_b$. We define the nonconformity score $s(T) = \max(1 - \hat{r}(T),\, 1 - p(T),\, \hat{a}(T)) \in [0,1]$ \cite{vovk2005algorithmic,angelopoulos2021gentle}.
+
+\begin{proposition}[Zero-Hallucination Abstention]
+Under the strict acceptance rule $p(T)=1.0 \land s(T)\le \hat{q} \land \hat{r}(T)\ge \tau$ with $\hat{q}$ calibrated on held-out $\mathcal{D}_{\text{val}}$, any uncompensated cell corruption, blank-to-zero fabrication, column shift, or prefix formula truncation on any booth row yields $p(T)<1$ and is deterministically abstained, while residual structural risk is conformal-bounded at level $\alpha$.
+\end{proposition}
+
+\section{Experiments \& Results}
+
+\begin{table}[t]
+\centering
+\caption{Held-out leak-free test accuracy of \texttt{Form20Former v2} neural modules (\texttt{eval\_report\_v2.json}).}
+\label{tab:neural}
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+Model & FP16 & Col Acc & Blind Col & Anom F1 \\
+\midrule
+AxialFormer-Base & 43.60\,MB & \textbf{99.89\%} & \textbf{99.77\%} & 0.9747 \\
+AxialFormer-Nano & 7.03\,MB & \textbf{99.87\%} & \textbf{99.77\%} & 0.9707 \\
+\midrule
+\multicolumn{5}{l}{VisualCellNetV2 (8.39\,MB): 100.0\% blank P/R, 98.45\% orient, 95.53\% seq} \\
+\multicolumn{5}{l}{Conformal ($\hat{q}=0.35$): \textbf{0/97 (0.00\%)} false accepts; 94.72\% clean cov.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Head-to-head comparison on Post-2008 Gujarat ($1,330$ downloaded PDFs, $2009$--$2026$).}
+\label{tab:progression}
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+Pipeline Version & Usable & Tier 1--3 & Verified Booths & Votes \\
+\midrule
+\texttt{v0.3.0} (Dec 6) & 93.83\% & 999 & 285,595 & 3.39M \\
+Pre-Reboot L1/L2 & 94.96\% & 1,006 & 288,164 & 3.42M \\
+\textbf{Form20Former v2} & \textbf{99.17\%} & \textbf{1,066} & \textbf{305,240} & \textbf{3.63M} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[t]
+\centering
+\caption{Tough-page forensic verification across post-2008 and era-isolated pre-2008 Gujarat archives.}
+\label{tab:tough}
+\footnotesize
+\begin{tabular}{llrrl}
+\toprule
+Election \& Constituency & Source Failure Mode & Prev & v2 & ECI Ratio / Provenance \\
+\midrule
+2019 20-Kheralu & Sideways pure scan (\%PDF-1.3) + OCR header jitter & 0 & \textbf{256/256} & ECI=0.9516; T3 EVM-ver \\
+2019 155-Olpad & Extra leading meta cols + wide ballot & 0 & \textbf{424/424} & ECI=1.0000; T3 EVM-ver \\
+2014 169-Bardoli & Duplicate consecutive 'Total','Total' subtotal col & 0 & \textbf{243/243} & ECI=1.0000; T3 EVM-ver \\
+2014 168-Choryasi & Leading 'Total Voters' + trailing 'MAX-1'/'MAX-2' & 0 & \textbf{353/354} & ECI=1.0001; T3 EVM-ver \\
+2017 128-Halol & Leading extra meta col + 3-col tail & 0 & \textbf{321/322} & ECI=0.9936; T3 EVM-ver \\
+2009 173-Dangs & Non-standard 2009 LS layout + meta col & 0 & \textbf{316/316} & ECI=1.0000; T3 EVM-ver \\
+2009 73-Gondal & Extra leading 'Vote Cast'/'Total Voters' cols & 0 & \textbf{123/198} & ECI=0.9964; T4 Partial \\
+2012 94-Dhari & Printed '-' zero-vote dashes in candidate cells & 0 & \textbf{16/16} & ECI=0.0701; T4 Partial \\
+2002 169-Surat City (North) & Rotated sideways pure printed scan & 0 & \textbf{163/165} & ECI=0.7722; T4 Partial \\
+2002 176-Chikhli & Printed scan + blank auxiliary EVM cols & 0 & \textbf{181/182} & ECI=0.9673; T3 EVM-ver \\
+2002 13-Morvi & Borderless digital text / blank total cols & 0 & \textbf{34/140} & ECI=0.6822; T4 Partial \\
+2002 8-Wadhwan & Pre-2008 rotated / irregular digital grid & 0 & \textbf{203/203} & ECI=0.9996; T3 EVM-ver \\
+2007 156-Broach & Sideways 2007 printed scan & 0 & \textbf{232/232} & ECI=0.9853; T3 EVM-ver \\
+2007 1-Abdasa & Official RO Excel =SUM() bug (first 3 of 6 cands) & 0 & \textbf{24/24} & ECI=0.1290; T4 Partial; defect=ro\_excel\_truncated\_valid\_sum\_first\_3\_of\_6 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:neural} summarizes held-out neural accuracy: \texttt{Form20AxialFormer-Nano} retains $99.87\%$ column accuracy ($99.96\%$ Gujarat, $99.82\%$ 11-state, $99.77\%$ blind zero-header) in $7.03$\,MB pure NumPy, while split-conformal calibration ($\text{val clean median}=0.0399$ vs.\ $\text{val corrupt min}=0.9953$) achieves \textbf{$0/97$ ($0.00\%$) silent false accepts}.
+
+Table~\ref{tab:progression} compares our deployment head-to-head against prior runs on all $1,330$ post-2008 Gujarat PDFs: \texttt{Form20Former v2} strictly improves \textbf{346} constituencies ($+24,993$ net verified booths), reaching \textbf{1319/1330 (99.17\%)} usable coverage ($182/182$ on both 2022 and 2012 Assembly and all $20$ bye-elections; only $9$ non-quarantined PDFs remain in \texttt{tier\_0}). On the era-isolated pre-2008 archive ($2002$, $2004$, $2007$; $538$ PDFs), coverage rises from $0$ to \textbf{439/538 (81.60\%)} (76,481 booths, 97.23\% row-sum verified, 486,194 vote rows). On \texttt{2007 1-Abdasa}, conservation forensics explicitly flags the official RO Excel bug \texttt{ro\_excel\_truncated\_valid\_sum\_first\_3\_of\_6}.
+
+\section{Limitations \& Conclusion}
+Arithmetic conservation and conformal abstention eliminate silent hallucinations but do not substitute for independent human source verification (\texttt{ocr\_source\_acceptance = False}). Residual degraded/Gujarati-script pre-2008 scans remain targets for full-page VLM fine-tuning (\texttt{PaddleOCR-VL-1.8} LoRA). All weights, code, and era-isolated datasets are openly released under CC~BY-SA~4.0 at \url{https://github.com/amitportal/india-boothresults} and \url{https://huggingface.co/amitportal/india-boothresults}.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

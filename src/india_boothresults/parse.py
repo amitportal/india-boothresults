@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .utils import atomic_json, now, sha256
 
-PARSER_VERSION = "0.7.0"
+PARSER_VERSION = "0.8.1"
 LEGACY_REVIEW_VERSION = "1.3.0"
 
 
@@ -150,6 +150,7 @@ def schema(table, allow_missing=False, allow_legacy=False):
             "english_encore_without_rejected",
             "english_encore_without_total",
             "english_encore_redundant_nota",
+            "english_omitted_valid_sum_to_total",
         )
         or layout_name.startswith("gujarati_")
     )
@@ -184,6 +185,12 @@ def schema(table, allow_missing=False, allow_legacy=False):
                 ):
                     nm = clean(top[j])
                 candidates.append(nm)
+    if allow_legacy:
+        digit_idxs = [i for i, v in enumerate(candidates) if v.isdigit()]
+        alpha_cnt = sum(1 for v in candidates if re.search(r"[A-Za-z\u0900-\u0d7f]{2,}", v))
+        if digit_idxs and len(digit_idxs) <= 2 and alpha_cnt >= 2:
+            for di in digit_idxs:
+                candidates[di] = f"Candidate {di + 1}"
     has_dup_names = len({v for v in candidates if v}) != len([v for v in candidates if v])
     if (
         (not allow_missing and not all(candidates))
@@ -327,8 +334,12 @@ def _is_guide_row(cells, layout, row_index):
             if not cleaned[0] or (len(cleaned) > 1 and not cleaned[1]):
                 return "column_number_guide"
             # Confirm it is not a real reconciled booth row whose sums happen to match.
-            end_col = layout["column_map"]["valid_votes"]
-            end_val = int(cleaned[end_col]) if end_col < len(cleaned) and cleaned[end_col].isdigit() else None
+            end_col = layout["column_map"].get("valid_votes")
+            end_val = (
+                int(cleaned[end_col])
+                if isinstance(end_col, int) and end_col < len(cleaned) and cleaned[end_col].isdigit()
+                else None
+            )
             c_vals = [int(c) for c in cleaned[layout["start"] : layout["end"]] if c.isdigit()]
             tot_col = layout["column_map"].get("total_votes")
             tot_val = int(cleaned[tot_col]) if tot_col is not None and tot_col < len(cleaned) and cleaned[tot_col].isdigit() else None
@@ -416,10 +427,19 @@ def _merge_split_summary_rows(table, start, row_bboxes=None):
 def _parse_unlabeled_summary_row(cells, layout):
     start, end = layout["start"], layout["end"]
     mapping = layout["column_map"]
+    valid_idx = mapping.get("valid_votes")
+    tot_idx = mapping.get("total_votes")
     try:
         cand_vals = [integer(v) for v in cells[start:end]]
-        valid_val = integer(cells[mapping["valid_votes"]])
         nota_val = None if mapping["nota"] is None else integer(cells[mapping["nota"]])
+        if valid_idx is not None:
+            valid_val = integer(cells[valid_idx])
+        elif tot_idx is not None:
+            tot_val = integer(cells[tot_idx])
+            rej_val = 0 if mapping["rejected_votes"] is None else integer(cells[mapping["rejected_votes"]])
+            valid_val = tot_val - rej_val - (nota_val or 0)
+        else:
+            return None
     except ValueError:
         return None
     nota_before = layout["layout_name"] == "english_form20a_nota_before_valid"
@@ -988,6 +1008,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                         kind = "evm_total"
                 aux_match = None
                 slash_match = None
+                combined_station_match = None
                 bracket_serial = re.fullmatch(r"[\[(]\s*(\d+)\s*[\])]", serial) if legacy_review else None
                 if bracket_serial:
                     serial = bracket_serial.group(1)
@@ -1135,7 +1156,12 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                                 r"(\d+)\s*(?:[-–‐—]\s*([A-Za-z]{1,2})|\(([A-Za-z]{1,2})\)|([A-Za-z]{1,2}))",
                                 serial,
                             )
-                    if kind is None and not aux_match and not slash_match:
+                        if not slash_match and not aux_match and layout["start"] == 1:
+                            combined_station_match = re.fullmatch(
+                                r"(\d+(?:\s*[-–‐—/]\s*[A-Za-z]{1,2}|\s*\([A-Za-z]{1,2}\)|[A-Za-z])?)\s*[-–‐—:]\s*([A-Za-z\u0900-\u0d7f].*)",
+                                serial,
+                            )
+                    if kind is None and not aux_match and not slash_match and not combined_station_match:
                         issue("unclassified_row", raw_label=label, **source)
                         continue
                 start, end = layout["start"], layout["end"]
@@ -1180,6 +1206,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                 is_zero_turnout_booth = (
                     legacy_review
                     and kind is None
+                    and mapping["valid_votes"] is not None
                     and clean(cells[mapping["valid_votes"]]) == "0"
                     and (
                         mapping["total_votes"] is None
@@ -1238,18 +1265,41 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                             }
                         )
                     else:
-                        cand_vals = [_parse_int_cell(v, allow_spaced=bool(kind)) for v in cells[start:end]]
-                        valid_val = _parse_int_cell(cells[mapping["valid_votes"]], allow_spaced=bool(kind))
-                        nota_val = (
-                            None
-                            if mapping["nota"] is None
-                            else _parse_int_cell(cells[mapping["nota"]], allow_spaced=bool(kind))
-                        )
-                        total_val = (
-                            None
-                            if mapping["total_votes"] is None
-                            else _parse_int_cell(cells[mapping["total_votes"]], allow_spaced=bool(kind))
-                        )
+                        if legacy_review and any(clean(v).lower() in ("-", "--", "—", "nil") for v in cells[start:end]):
+                            cand_vals = [
+                                0 if clean(v).lower() in ("-", "--", "—", "nil") else _parse_int_cell(v, allow_spaced=bool(kind))
+                                for v in cells[start:end]
+                            ]
+                            if mapping["valid_votes"] is not None:
+                                _vv_check = _parse_int_cell(cells[mapping["valid_votes"]], allow_spaced=bool(kind))
+                                if sum(cand_vals) != _vv_check:
+                                    # Revert dash-as-zero if it does not satisfy exact row conservation
+                                    cand_vals = [_parse_int_cell(v, allow_spaced=bool(kind)) for v in cells[start:end]]
+                        else:
+                            cand_vals = [_parse_int_cell(v, allow_spaced=bool(kind)) for v in cells[start:end]]
+                        if mapping["valid_votes"] is None:
+                            valid_val = sum(cand_vals)
+                            row_metric_status["valid_votes"] = "derived_from_candidates_omitted_in_source"
+                        else:
+                            valid_val = _parse_int_cell(cells[mapping["valid_votes"]], allow_spaced=bool(kind))
+                        if mapping["nota"] is None:
+                            nota_val = None
+                        else:
+                            nota_raw = cells[mapping["nota"]]
+                            if legacy_review and not clean(nota_raw):
+                                nota_val = None
+                                row_metric_status["nota"] = "blank_in_source"
+                            else:
+                                nota_val = _parse_int_cell(nota_raw, allow_spaced=bool(kind))
+                        if mapping["total_votes"] is None:
+                            total_val = None
+                        else:
+                            tot_raw = cells[mapping["total_votes"]]
+                            if legacy_review and not clean(tot_raw):
+                                total_val = None
+                                row_metric_status["total_votes"] = "blank_in_source"
+                            else:
+                                total_val = _parse_int_cell(tot_raw, allow_spaced=bool(kind))
                         if mapping["rejected_votes"] is None:
                             rej_val = None
                         else:
@@ -1257,7 +1307,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                             rej_clean = clean(rej_raw).lower()
                             if legacy_review and rej_clean == "nil":
                                 rej_val = 0
-                            elif legacy_review and rej_clean in _AUX_NA_TOKENS:
+                            elif legacy_review and (not rej_clean or rej_clean in _AUX_NA_TOKENS):
                                 rej_val = None
                                 row_metric_status["rejected_votes"] = "blank_in_source"
                             else:
@@ -1269,7 +1319,7 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                             ten_clean = clean(ten_raw).lower()
                             if legacy_review and ten_clean == "nil":
                                 ten_val = 0
-                            elif legacy_review and ten_clean in _AUX_NA_TOKENS:
+                            elif legacy_review and (not ten_clean or ten_clean in _AUX_NA_TOKENS):
                                 ten_val = None
                                 row_metric_status["tendered_votes"] = "blank_in_source"
                             else:
@@ -1336,7 +1386,8 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                         )
                 if nota_before_valid:
                     nota_in_valid = (
-                        sum(record["candidate_votes"]) + record["nota"]
+                        record["nota"] is not None
+                        and sum(record["candidate_votes"]) + record["nota"]
                         == record["valid_votes"]
                     )
                     nota_excl_valid = (
@@ -1455,6 +1506,9 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                         else:
                             booth = raw_b
                             st_name = None
+                    elif combined_station_match:
+                        booth = clean(combined_station_match.group(1))
+                        st_name = clean(combined_station_match.group(2)) or None
                     else:
                         booth = serial
                         st_name = None
@@ -1491,6 +1545,16 @@ def parse_pages(pages, receipt, backend="pdfplumber", *, legacy_review=False):
                             booth_id=booth,
                             station_name=st_name,
                             _aux_key=(base_no, ""),
+                        )
+                    elif combined_station_match:
+                        base_m = re.match(r"(\d+)", booth)
+                        base_no = int(base_m.group(1)) if base_m else 0
+                        suf_m = re.search(r"([A-Za-z]{1,2})$", booth)
+                        record.update(
+                            serial_no=base_no,
+                            booth_id=booth,
+                            station_name=st_name,
+                            _aux_key=(base_no, suf_m.group(1).upper() if suf_m else ""),
                         )
                     else:
                         record.update(
@@ -1846,7 +1910,6 @@ def export(result, output):
         + ["valid_votes", "rejected_votes", "nota", "total_votes", "tendered_votes"],
         metrics,
     )
-
     atomic_json(
         output / "artifacts.json",
         {

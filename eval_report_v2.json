@@ -1,0 +1,98 @@
+{
+  "model_family": "Form20Former-v2 (india-boothresults-v2)",
+  "dataset_splits": {
+    "train": 11389,
+    "val": 895,
+    "test": 879
+  },
+  "visual_cell_net_v2": {
+    "params": 4393713,
+    "fp16_mb": 8.39,
+    "onnx_mb": 0.0,
+    "train_seconds": 619.3,
+    "test_metrics": {
+      "blank_precision": 1.0,
+      "blank_recall": 1.0,
+      "blank_to_zero_fabrications": 0,
+      "orient_accuracy": 0.98453,
+      "exact_cell_seq_accuracy": 0.95525,
+      "cells_evaluated": 4050
+    }
+  },
+  "axial_former_base": {
+    "params": 22852064,
+    "train_seconds": 5507.0,
+    "test_all": {
+      "col_acc": 0.99887,
+      "row_acc": 0.99898,
+      "anom_f1": 0.9747,
+      "conf_acc": 0.98066
+    },
+    "test_all_blind_zero_header": {
+      "col_acc": 0.99774,
+      "row_acc": 0.99902,
+      "anom_f1": 0.9763,
+      "conf_acc": 0.98066
+    },
+    "test_gujarat": {
+      "col_acc": 0.99923,
+      "row_acc": 0.99828,
+      "anom_f1": 0.9697,
+      "conf_acc": 0.98176
+    },
+    "test_multistate_11states": {
+      "col_acc": 0.9987,
+      "row_acc": 0.99954,
+      "anom_f1": 0.977,
+      "conf_acc": 0.98
+    },
+    "fp16_mb": 43.6
+  },
+  "axial_former_nano": {
+    "params": 3987968,
+    "train_seconds": 4005.5,
+    "test_all": {
+      "col_acc": 0.99868,
+      "row_acc": 0.99928,
+      "anom_f1": 0.9707,
+      "conf_acc": 0.98066
+    },
+    "test_all_blind_zero_header": {
+      "col_acc": 0.99768,
+      "row_acc": 0.99911,
+      "anom_f1": 0.9692,
+      "conf_acc": 0.98066
+    },
+    "test_gujarat": {
+      "col_acc": 0.99961,
+      "row_acc": 0.99876,
+      "anom_f1": 0.9651,
+      "conf_acc": 0.98176
+    },
+    "test_multistate_11states": {
+      "col_acc": 0.99824,
+      "row_acc": 0.99969,
+      "anom_f1": 0.9735,
+      "conf_acc": 0.98
+    },
+    "fp16_st_mb": 7.62,
+    "fp16_npz_mb": 7.03
+  },
+  "combined_footprint_mb": {
+    "base_suite_fp16_mb": 51.99,
+    "nano_suite_fp16_mb": 15.42
+  },
+  "conformal_zero_hallucination": {
+    "conformal_alpha_target": 0.005,
+    "conformal_q": 0.35,
+    "val_clean_median_score": 0.0399,
+    "val_corrupt_min_score": 0.9953,
+    "test_clean_evaluated": 303,
+    "test_clean_accepted": 287,
+    "test_clean_coverage": 0.9472,
+    "test_corrupt_evaluated": 97,
+    "test_corrupt_silent_false_accepts": 0,
+    "test_silent_false_accept_rate": 0.0,
+    "cpu_numpy_median_ms_per_table": 118.81
+  }
+}

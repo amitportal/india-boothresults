@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 
-VERSION = "1.7.0"
+VERSION = "1.9.1"
 
 # All-India Unicode Indic decimal digits -> ASCII 0-9 for numeric cell checks
 INDIC_DIGIT_TRANS = str.maketrans(
@@ -58,6 +58,9 @@ def _is_nota(value):
     return bool(
         re.search(r"\bnota\b", text)
         or "noneoftheabove" in s
+        or "noneoftheavove" in s
+        or "noneoftheabvoe" in s
+        or "noneofabove" in s
         or s == "aton"
         or ")aton(" in text
         or "નોટા" in text
@@ -199,7 +202,7 @@ def _is_station_lead(value):
     s = _slug(value)
     text = _guj(value)
     return bool(
-        s in ("sr", "sno", "sl", "slno", "no", "psno", "psname", "nameofps", "noofps", "onrs", "tableno")
+        s in ("sr", "sno", "sl", "slno", "no", "name", "psno", "psname", "nameofps", "noofps", "onrs", "tableno")
         or any(
             k in s
             for k in (
@@ -394,6 +397,112 @@ def classify(rows):
                     absent_in_observed_layout=absent,
                 )
                 return result
+        # 0b) Omitted Valid Votes layout: [Lead, Cands..., NOTA, Rejected, Total, (Tendered)]
+        #     OR [Lead, Cands..., Rejected, NOTA, Total, (Tendered)] (e.g. 2017 AC 170 ad0b629e).
+        if st0 in (1, 2, 3) and nc > st0 + 1:
+            if (
+                nc + 2 < len(eff)
+                and _is_rejected(eff[nc + 1])
+                and _is_total(eff[nc + 2])
+                and (len(eff) == nc + 3 or (len(eff) == nc + 4 and _is_tendered(eff[nc + 3])))
+            ):
+                has_ten = len(eff) == nc + 4
+                guj0 = _has_gujarati(headers[:1] if single_row else headers)
+                absent = ["valid_votes"] + ([] if has_ten else ["tendered_votes"])
+                result.update(
+                    layout="gujarati_table_with_nota" if guj0 else "english_omitted_valid_sum_to_total",
+                    nota_status="present",
+                    nota_column=nc,
+                    header_rows=1 if single_row else 2,
+                    valid_omitted_sum_to_total=True,
+                    column_map={
+                        "candidate_start": st0,
+                        "candidate_end_exclusive": nc,
+                        "nota": nc,
+                        "valid_votes": None,
+                        "rejected_votes": nc + 1,
+                        "total_votes": nc + 2,
+                        "tendered_votes": nc + 3 if has_ten else None,
+                    },
+                    columns=len(eff),
+                    absent_in_observed_layout=absent,
+                )
+                return result
+            if (
+                nc - 1 > st0 + 1
+                and _is_rejected(eff[nc - 1])
+                and nc + 1 < len(eff)
+                and _is_total(eff[nc + 1])
+                and (len(eff) == nc + 2 or (len(eff) == nc + 3 and _is_tendered(eff[nc + 2])))
+            ):
+                has_ten = len(eff) == nc + 3
+                guj0 = _has_gujarati(headers[:1] if single_row else headers)
+                absent = ["valid_votes"] + ([] if has_ten else ["tendered_votes"])
+                result.update(
+                    layout="gujarati_table_with_nota" if guj0 else "english_omitted_valid_sum_to_total",
+                    nota_status="present",
+                    nota_column=nc,
+                    header_rows=1 if single_row else 2,
+                    valid_omitted_sum_to_total=True,
+                    column_map={
+                        "candidate_start": st0,
+                        "candidate_end_exclusive": nc - 1,
+                        "nota": nc,
+                        "valid_votes": None,
+                        "rejected_votes": nc - 1,
+                        "total_votes": nc + 1,
+                        "tendered_votes": nc + 2 if has_ten else None,
+                    },
+                    columns=len(eff),
+                    absent_in_observed_layout=absent,
+                )
+                return result
+        return result
+    if len(ends) == 0 and len(nota) == 0:
+        # 0c) Pre-NOTA omitted Valid Votes layout: [Lead, Cands..., Rejected, Total, (Tendered)]
+        #     (e.g. 2002 024-Jodiya borderless digital PDF)
+        rej_idxs = [i for i, v in enumerate(eff) if _is_rejected(v)]
+        if len(rej_idxs) == 1:
+            rc = rej_idxs[0]
+            if len(starts) == 1:
+                st0 = starts[0]
+            elif single_row or (
+                len(starts) == 0 and any(_is_station_lead(eff[i]) for i in range(min(3, rc)))
+            ):
+                lead = 0
+                while lead < min(3, rc) and (not eff[lead] or _is_station_lead(eff[lead])):
+                    lead += 1
+                st0 = lead
+            else:
+                st0 = -1
+            if (
+                st0 in (1, 2, 3)
+                and rc > st0 + 1
+                and rc + 1 < len(eff)
+                and _is_total(eff[rc + 1])
+                and (len(eff) == rc + 2 or (len(eff) == rc + 3 and _is_tendered(eff[rc + 2])))
+            ):
+                has_ten = len(eff) == rc + 3
+                guj0 = _has_gujarati(headers[:1] if single_row else headers)
+                absent = ["valid_votes", "nota"] + ([] if has_ten else ["tendered_votes"])
+                result.update(
+                    layout="gujarati_table_without_nota" if guj0 else "english_omitted_valid_sum_to_total",
+                    nota_status="absent_in_observed_layout",
+                    header_rows=1 if single_row else 2,
+                    valid_omitted_sum_to_total=True,
+                    column_map={
+                        "candidate_start": st0,
+                        "candidate_end_exclusive": rc,
+                        "nota": None,
+                        "valid_votes": None,
+                        "rejected_votes": rc,
+                        "total_votes": rc + 1,
+                        "tendered_votes": rc + 2 if has_ten else None,
+                    },
+                    columns=len(eff),
+                    absent_in_observed_layout=absent,
+                )
+                return result
         return result
     if len(ends) != 1:
         return result
@@ -469,6 +578,8 @@ def classify(rows):
             total_col, tendered_col, valid_tail = end + 2, end + 4, True
         elif len(tail) == 2 and _is_total(tail[0]) and _is_tendered(tail[1]):
             total_col, tendered_col, valid_tail = end + 2, end + 3, True
+        elif len(tail) == 2 and _is_tendered(tail[0]) and _is_total(tail[1]):
+            tendered_col, total_col, valid_tail = end + 2, end + 3, True
         elif len(tail) == 1 and _is_total(tail[0]):
             total_col, valid_tail = end + 2, True
         elif len(tail) == 1 and _is_tendered(tail[0]):
@@ -639,6 +750,30 @@ def classify(rows):
             absent_in_observed_layout=[],
         )
         return result
+    # 2-alt) ENCORE with Tendered placed BEFORE Total: Valid -> Rejected -> NOTA -> Tendered -> Total
+    if (
+        modern_full
+        and _is_rejected(eff[end + 1])
+        and _is_tendered(eff[end + 3])
+        and _is_total(eff[end + 4])
+    ):
+        result.update(
+            layout="gujarati_table_with_nota" if gujarati else "english_encore_with_nota",
+            nota_status="present",
+            header_rows=1 if single_row else 2,
+            column_map={
+                "candidate_start": start,
+                "candidate_end_exclusive": end,
+                "valid_votes": end,
+                "rejected_votes": end + 1,
+                "nota": end + 2,
+                "total_votes": end + 4,
+                "tendered_votes": end + 3,
+            },
+            columns=len(eff),
+            absent_in_observed_layout=[],
+        )
+        return result
     if modern_no_tendered:
         result.update(
             layout="gujarati_table_with_nota" if gujarati else "english_encore_without_tendered",
@@ -658,7 +793,9 @@ def classify(rows):
         )
         return result
 
-    # 2a) ENCORE/Part-I layout omitting Total column: Valid -> Rejected -> NOTA -> [Tendered or blank].
+    # 2a) ENCORE/Part-I layout omitting Total column:
+    #     Valid -> Rejected -> NOTA -> [Tendered or blank]
+    #     OR Valid -> NOTA -> Rejected -> [Tendered or blank] (e.g. 2017 AC 128 Halol).
     if (
         nota == [end + 2]
         and _is_rejected(eff[end + 1])
@@ -677,6 +814,32 @@ def classify(rows):
                 "valid_votes": end,
                 "rejected_votes": end + 1,
                 "nota": end + 2,
+                "total_votes": None,
+                "tendered_votes": end + 3 if has_ten else None,
+            },
+            columns=len(eff),
+            absent_in_observed_layout=absent,
+        )
+        return result
+    if (
+        nota == [end + 1]
+        and end + 2 < len(eff)
+        and _is_rejected(eff[end + 2])
+        and len(eff) in (end + 3, end + 4)
+        and (len(eff) == end + 3 or _is_tendered(eff[end + 3]) or not eff[end + 3])
+    ):
+        has_ten = len(eff) == end + 4 and _is_tendered(eff[end + 3])
+        absent = ["total_votes"] + ([] if has_ten else ["tendered_votes"])
+        result.update(
+            layout="gujarati_table_with_nota" if gujarati else "english_encore_without_total",
+            nota_status="present",
+            header_rows=1 if single_row else 2,
+            column_map={
+                "candidate_start": start,
+                "candidate_end_exclusive": end,
+                "valid_votes": end,
+                "rejected_votes": end + 2,
+                "nota": end + 1,
                 "total_votes": None,
                 "tendered_votes": end + 3 if has_ten else None,
             },
@@ -805,6 +968,8 @@ def classify(rows):
     tendered_col = None
     if len(tail) == 2 and _is_total(tail[0]) and _is_tendered(tail[1]):
         total_col, tendered_col = end + 2, end + 3
+    elif len(tail) == 2 and _is_tendered(tail[0]) and _is_total(tail[1]):
+        tendered_col, total_col = end + 2, end + 3
     elif len(tail) == 1 and _is_total(tail[0]):
         total_col = end + 2
     elif len(tail) == 1 and _is_tendered(tail[0]):
